@@ -3,6 +3,7 @@ pub mod goal;
 pub mod http;
 pub mod mem;
 pub mod ontology;
+pub mod saved_view;
 pub mod shapes;
 pub mod types;
 pub use goal::{GoalBuilder, Var};
@@ -11,6 +12,7 @@ pub use mem::MemBackend;
 pub use ontology::{
     alignment_turtle, b00t, declared_alignments, req, Aligned, Class, Property, B00T_NS,
 };
+pub use saved_view::{is_valid_view_id, GraphView, ViewError, ViewStore};
 pub use shapes::{shape_query, violations, Severity, ShapeSpec, SHAPES};
 pub use types::*;
 
