@@ -6,6 +6,7 @@ use oxigraph::model::{GraphNameRef, NamedNode};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
 
+#[derive(Clone)]
 pub struct MemBackend {
     store: Store,
 }
@@ -22,6 +23,58 @@ impl MemBackend {
         Ok(MemBackend {
             store: st.into_store(),
         })
+    }
+
+    pub fn select_blocking(&self, q: &Select) -> Result<Rows, GraphError> {
+        let prepared = SparqlEvaluator::new()
+            .parse_query(q.as_str())
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        let results = prepared
+            .on_store(&self.store)
+            .execute()
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        let QueryResults::Solutions(sols) = results else {
+            return Err(GraphError::Query("not a SELECT query".into()));
+        };
+        let vars: Vec<String> = sols
+            .variables()
+            .iter()
+            .map(|v| v.as_str().to_string())
+            .collect();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        for sol in sols {
+            if rows.len() >= MAX_ROWS {
+                truncated = true;
+                break;
+            }
+            let sol = sol.map_err(|e| GraphError::Query(e.to_string()))?;
+            let mut row = Vec::new();
+            for v in &vars {
+                let term = sol.get(v.as_str()).map(term_to_our).transpose()?;
+                row.push(term);
+            }
+            rows.push(row);
+        }
+        Ok(Rows {
+            vars,
+            rows,
+            truncated,
+        })
+    }
+
+    pub fn ask_blocking(&self, q: &Ask) -> Result<bool, GraphError> {
+        let prepared = SparqlEvaluator::new()
+            .parse_query(q.as_str())
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        let results = prepared
+            .on_store(&self.store)
+            .execute()
+            .map_err(|e| GraphError::Query(e.to_string()))?;
+        match results {
+            QueryResults::Boolean(b) => Ok(b),
+            _ => Err(GraphError::Query("not an ASK query".into())),
+        }
     }
 }
 
@@ -77,55 +130,11 @@ impl GraphBackend for MemBackend {
     }
 
     async fn select(&self, q: &Select) -> Result<Rows, GraphError> {
-        let prepared = SparqlEvaluator::new()
-            .parse_query(q.as_str())
-            .map_err(|e| GraphError::Query(e.to_string()))?;
-        let results = prepared
-            .on_store(&self.store)
-            .execute()
-            .map_err(|e| GraphError::Query(e.to_string()))?;
-        let QueryResults::Solutions(sols) = results else {
-            return Err(GraphError::Query("not a SELECT query".into()));
-        };
-        let vars: Vec<String> = sols
-            .variables()
-            .iter()
-            .map(|v| v.as_str().to_string())
-            .collect();
-        let mut rows = Vec::new();
-        let mut truncated = false;
-        for sol in sols {
-            if rows.len() >= MAX_ROWS {
-                truncated = true;
-                break;
-            }
-            let sol = sol.map_err(|e| GraphError::Query(e.to_string()))?;
-            let mut row = Vec::new();
-            for v in &vars {
-                let term = sol.get(v.as_str()).map(term_to_our).transpose()?;
-                row.push(term);
-            }
-            rows.push(row);
-        }
-        Ok(Rows {
-            vars,
-            rows,
-            truncated,
-        })
+        self.select_blocking(q)
     }
 
     async fn ask(&self, q: &Ask) -> Result<bool, GraphError> {
-        let prepared = SparqlEvaluator::new()
-            .parse_query(q.as_str())
-            .map_err(|e| GraphError::Query(e.to_string()))?;
-        let results = prepared
-            .on_store(&self.store)
-            .execute()
-            .map_err(|e| GraphError::Query(e.to_string()))?;
-        match results {
-            QueryResults::Boolean(b) => Ok(b),
-            _ => Err(GraphError::Query("not an ASK query".into())),
-        }
+        self.ask_blocking(q)
     }
 
     async fn export(&self, graph: Option<&Iri>) -> Result<String, GraphError> {
@@ -173,6 +182,22 @@ impl GraphBackend for MemBackend {
 mod tests {
     use super::*;
     use crate::graph::MAX_DOC_BYTES;
+
+    #[tokio::test]
+    async fn blocking_and_async_evaluation_agree() {
+        let b = MemBackend::new();
+        let g = Iri::new("urn:kr0ki:graph:t").unwrap();
+        b.load(&g, Format::Turtle, b"<urn:a> <urn:p> <urn:b> .")
+            .await
+            .unwrap();
+        let q =
+            Select::parse("SELECT ?s WHERE { GRAPH <urn:kr0ki:graph:t> { ?s ?p ?o } }").unwrap();
+        assert_eq!(b.select(&q).await.unwrap(), b.select_blocking(&q).unwrap());
+        let a = Ask::parse("ASK { GRAPH <urn:kr0ki:graph:t> { <urn:a> ?p ?o } }").unwrap();
+        assert_eq!(b.ask(&a).await.unwrap(), b.ask_blocking(&a).unwrap());
+        let b2 = b.clone();
+        assert_eq!(b2.select_blocking(&q).unwrap().rows.len(), 1);
+    }
 
     #[tokio::test]
     async fn mem_backend_satisfies_the_contract() {
