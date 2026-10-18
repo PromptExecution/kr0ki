@@ -312,3 +312,26 @@ Adversarial review (fresh context):
 | double parse of SELECT/ASK in `views_run`; apostrophe handling; turtle export semantics; JSON content types on errors | invalid | inefficiency only / matches the specification |
 | `views_get` leaks the stored view | invalid | the view is the resource; reading it requires the `model.read` grant |
 | Spec-mapper (strict format) | H1-H5 each clause mapped to quoted lines | H6 `NONE` (a negative requirement; grep confirms 0). "NOT REQUIRED" lists only response-body choices |
+
+## G8: final fresh-context review of the merged branch (ten chunks of 2-3k tokens each)
+
+Chunks: A `graph/{mod,types}.rs`, B `graph/{mem,doc}.rs`, C `graph/http.rs`, D `graph/{ontology,goal}.rs`, E `graph/shapes.rs`, F `graph/saved_view.rs`, G/H the two halves of `graph_routes.rs`, I the diff of the existing files (`app.rs`, `gateway.rs`, `main.rs`, `rdf_store.rs`, `lib.rs`, `Cargo.toml`, `justfile`, `delegate-qwen38.sh`), J scripts and the bench. Each answered in a fresh pi session with no tools.
+
+| Chunk / finding | Triage | Evidence |
+|---|---|---|
+| D, E, F: `NONE`; B: no defects found | none | |
+| A1: the `SERVICE` refusal checks `parsed.to_sse().contains("(service ")`, a string match on a serialisation | valid (low), **accepted, follow-up** | `Cargo.lock` pins `spargebra 0.4.7` and `service_patterns_are_refused_wherever_they_appear` covers seven positions (plain, SILENT, OPTIONAL, sub-select, UNION, GRAPH, FILTER EXISTS), so a format change fails the build rather than silently dropping the invariant. Follow-up: walk the algebra instead of matching a string |
+| **A3: `Rows::to_sparql_json` indexes `self.vars[i]` unguarded** | **valid (low), fixed** | `self.vars.get(i)`; test `rows_with_more_cells_than_variables_do_not_panic` |
+| **G5 (`graph_routes`): in-memory queries run synchronously on the async runtime with no deadline** | **valid (medium), fixed** | reproduced by reading `MemBackend::select` (an `async fn` with no await point). Fix: `MemBackend: Clone` + `select_blocking`/`ask_blocking`; handlers run them in `spawn_blocking` under `GraphConfig.deadline` (default 10 s), timeout → `503 graph_unavailable`. Test `a_runaway_query_hits_the_deadline_and_does_not_stall_the_server` |
+| G6: error messages expose internal backend URLs | valid (low), fixed | `Unavailable`/`Backend` now carry fixed texts, detail goes to stderr; test `backend_errors_do_not_leak_the_backend_url` |
+| C1-C6 (`drop_graph` status handling, unbounded `graphs()`, `truncated` flag, discarded success body, empty `default=` through proxies, non-UTF-8 error bodies) | invalid | each contradicted by the code: non-2xx already maps to `Backend`; results are bounded by `MAX_ROWS` and the 16 MiB response cap; `truncated` is the documented signal; the live server accepts `?default=` (`live_default_graph_export_works`) |
+| A2, A4-A6 (trait size contract, `#`/`?` in IRIs, charset, `&'static str`) | invalid | size is enforced inside `parse_document` for every backend; `#`/`?` are legal IRI characters; non-UTF-8 bodies fail to parse (fail closed) |
+| G1-G4 (CSV apostrophe "not standard", "unbounded graph load", chunked bodies, IRI scheme SSRF) | invalid | the leading apostrophe is the standard neutralisation for `= + - @ TAB CR`; `/graph/load` has `DefaultBodyLimit::max(MAX_DOC_BYTES + 1024)` (quoted by the Spec-mapper); a graph IRI is only a name, never dereferenced by either backend |
+| H1-H6 (path traversal in `/views/:id`, unbounded selects, no `views_put` limit, CSV unquoted, get-then-run race, header injection) | invalid | `is_valid_view_id` rejects `.` and `/` before any path is built; selects are capped by `MAX_ROWS` and the response cap; axum caps `Bytes` at 2 MiB; the race is benign; a body is not a header |
+| **I (the diff of existing files)** | **discarded: fabricated** | the answer cites `req.json::<Value>()`, `self.views_dir.join(&view_id)` and `fs::write(..)`, none of which exists in that diff; the model did not read the input, so it is no evidence |
+| J: bench `unwrap`s; `ASK {}` readiness probe trivial; `b00t-discover.sh` buffers unbounded output | low, accepted | the example `expect`s only on its own setup; the probe checks HTTP + SPARQL execution, which is what readiness means here; output is bounded by the 30 s timeout and held in memory once |
+| **J: other containers on the default podman network can reach the unauthenticated Oxigraph port** | valid (low, infra), **accepted, follow-up** | the server binds `0.0.0.0` inside its container so the loopback-only host mapping can work; any container on the same network can reach `:7878` (read-write API, no auth). Follow-up: a dedicated podman network for the container |
+
+### Process finding: the same fix needed a specification correction
+
+My first version of the runaway-query test (400 triples, three-pattern cross join) took 64 s: the server correctly answered 503 at the deadline, but the abandoned blocking thread kept evaluating and the tokio test runtime waits for it on shutdown, in two test binaries. Measured throughput was about 1M solutions/s, so the test was resized (150 triples, 50 ms deadline): 3.7 s, same assertions.
