@@ -178,3 +178,50 @@ Adversarial review (fresh context):
 | `down` keeps the volume | invalid | persistence is the purpose; not a spec item |
 | env values unvalidated; `up` always recreates | invalid | podman errors clearly; the spec says "first removes any old container" |
 | Spec-mapper D5 `NONE` | invalid | my prompt omitted the justfile; D5 verified directly (`just --list` shows 3 recipes) |
+
+## T3: `OxigraphHttp`, `SERVICE` refusal, shared parser, latency harness
+
+Errand sequence (split into three gated steps): T3a (1800 s timeout; Claude gate found `to_ntriples` panicking on named-graph quads, 3 non-test `expect`s, an unused import, fmt failure) → fix (exit 0) → T3b http.rs with helper server and all offline tests supplied (exit 0; **fmt failed again although reported clean**, fixed by running `rustfmt`, token stream verified identical modulo whitespace) → T3c bench harness (exit 0) → review → fix (exit 0).
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| tests | `cargo test -p kr0ki-core graph::` | `68 passed; 0 failed; 3 ignored` |
+| regression | `cargo test -p kr0ki-core rdf_store` | `8 passed` |
+| clippy | `cargo clippy -p kr0ki-core --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| panics | non-test `unwrap()`/`expect(` in `http.rs`, `doc.rs`, `types.rs` | 0 |
+| **live contract (G4)** | `KR0KI_TEST_OXIGRAPH=http://127.0.0.1:7878 cargo test -p kr0ki-core graph::http -- --ignored --test-threads=1` | `live_oxigraph_satisfies_the_backend_contract ... ok`, `live_round_trip_keeps_languages_and_datatypes ... ok`, `live_default_graph_export_works ... ok` |
+
+### Benchmark (actual numbers, `cargo run --release -p kr0ki-core --example graph_bench`, HTTP = loopback to the pinned container, one run)
+
+| backend | workload | n | p50 ms | p95 ms | max ms |
+|---------|----------|---|--------|--------|--------|
+| mem | ask | 200 | 0.019 | 0.021 | 0.041 |
+| mem | select100 | 200 | 0.079 | 0.093 | 0.112 |
+| mem | load10k | 10 | 28.249 | 34.489 | 34.489 |
+| http | ask | 200 | 0.240 | 0.459 | 9.119 |
+| http | select100 | 200 | 0.846 | 1.008 | 1.447 |
+| http | load10k | 10 | 155.771 | 171.655 | 171.655 |
+
+Release build took 5m41s (`real 5m45s`, user 16m17s) on this 4-core host. Caveats: a single run; neo-coder review requests were being served around the compile; `load10k` times include client-side parse + canonical N-Triples + HTTP + server parse + commit. **Reading:** the HTTP path adds about 0.22 ms to an ASK and 0.77 ms to a 100-row SELECT at p50 (p95 0.46 ms and 1.01 ms); bulk load of 10k triples is about 128 ms slower than in-memory. A faster transport (gRPC/Cap'n Proto/NATS) would need an adapter that embeds the store, and the measured query overhead is below one millisecond, so the numbers do not yet justify it. The owner's latency budget decides.
+
+### Defects found by the Claude gate / probes (not by the model's self-report)
+
+1. `to_ntriples` used `serialize_quad` and panicked for any quad in a named graph (`Only quads in the default graph can be serialized…`) plus three `expect`s.
+2. The T1 `MemBackend::load` IRI check skipped literal datatype IRIs (the previous fix round's description claimed otherwise); closed by the shared `parse_document` and test `parse_document_refuses_unrepresentable_iris_everywhere` (`"x"^^<urn:>`).
+3. **`OxigraphHttp::export(None)` sent a bare `GET /store`; the live server answers 400** ("not possible to serialize the full RDF dataset using N-Triples"). Neither offline tests nor the T1 contract covered `export(None)`; the contract now asserts it for every backend and a request-line capture test pins `?default`.
+4. `rustfmt` check failing after a model run that reported clean (twice in T3).
+
+### Adversarial review (fresh context)
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| `decode_rows` treats a non-object binding / non-object cell as unbound (silently accepts malformed data) | valid (low) | fixed: `malformed_bindings_are_errors_but_unbound_variables_are_none` |
+| base URL with a query string or fragment accepted | valid (low) | fixed: `base_urls_with_query_fragment_or_no_host_are_refused` |
+| `finish()` / newline claims for `to_ntriples`, empty input | invalid | each element already ends with `\n`; empty input gives `""` (and the empty-graph export now consistently gives `""` on both backends) |
+| 413 body handling "loses context"; per-triple serializer inefficiency | invalid / not a defect | both end in `TooLarge`; efficiency only |
+| Spec-mapper (first run) | **discarded** | returned an invented script in a made-up language instead of quoting lines, so it is no evidence; re-run with a strict plain-text format quoted real lines for E1-E3 (e.g. the `to_sse().contains("(service ")` SERVICE check, the `?graph=` query parameter, the 404 handling, the chunked cap) |
+
+Unmapped clauses from the Spec-mapper (percent-encoding, `Unavailable` mapping, 400 vs 413 mapping) were checked directly: `.query(&[("graph", …)])` at three call sites, `Unavailable` at every send/read, and tests `export_of_a_named_graph_percent_encodes_the_iri` / `http_errors_map_to_graph_errors`.
+
+Scope note: the last fix errand also changed `mem.rs` (3 lines: an empty graph exports `""`); `mem.rs` is in T3's file list.
