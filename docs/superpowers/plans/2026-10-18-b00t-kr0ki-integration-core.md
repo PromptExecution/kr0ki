@@ -79,7 +79,7 @@ For each task:
 
 ### Task 1: Graph core types, `GraphBackend`, `MemBackend`
 
-**Files:** Create `crates/kr0ki-core/src/graph/{mod,types,mem}.rs`; Modify `crates/kr0ki-core/src/lib.rs` (`pub mod graph;`) and `crates/kr0ki-core/src/rdf_store.rs` (one `pub(crate) fn into_store(self) -> oxigraph::store::Store` accessor and nothing else, so `MemBackend::from_req_graph` can reuse `RdfStore::from_graph`).
+**Files:** Create `crates/kr0ki-core/src/graph/{mod,types,mem}.rs`; Modify `crates/kr0ki-core/src/lib.rs` (`pub mod graph;`) and `crates/kr0ki-core/src/rdf_store.rs` (one `pub(crate) fn into_store(self) -> oxigraph::store::Store` accessor and nothing else, so `MemBackend::from_req_graph` can reuse `RdfStore::from_graph`). Also `crates/kr0ki-core/Cargo.toml` and `Cargo.lock`: add `spargebra = "0.4"` (already in the lockfile at 0.4.7 as Oxigraph's own parser; `oxigraph::sparql::Query` is deprecated, and `spargebra::Query` gives the query form without text heuristics). Amended during T1: a text-based form check passed `PREFIX … CONSTRUCT …` as a SELECT.
 
 **Interfaces:**
 - Produces:

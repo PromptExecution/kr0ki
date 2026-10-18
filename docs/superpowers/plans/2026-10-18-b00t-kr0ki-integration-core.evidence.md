@@ -71,3 +71,36 @@ Adversarial review (fresh context, no tools, one request each, 34 s for the Chal
 | 8 | stale test state | invalid | `cleanup_stub` runs before each test |
 
 Spec-mapper: every acceptance item A1-A5 mapped to diff lines; none NONE. Unrequested behaviour noted: the `hive-status`→`hive status` display rewrite (intended, keeps the shown command real).
+
+## T1: graph core types, `GraphBackend`, `MemBackend`
+
+Errand sequence (one pi process at a time): step 1 types (exit 0) → gate found `cargo fmt --check` failing and `validate_query` heuristics → fix1 (1200 s timeout, **no edits made**) → probe of the Oxigraph/spargebra API (scratch crate, deleted) → fix2 mechanical with exact code (exit 0) → step 2 trait + `MemBackend` with the test code supplied (exit 0) → review → fix errand (exit 0).
+
+Plan amendments made during T1: `spargebra = "0.4"` direct dependency (already in the lockfile at 0.4.7; `oxigraph::sparql::Query` is deprecated and `-D warnings` would fail on it).
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `Cargo.lock`, `crates/kr0ki-core/Cargo.toml`, `lib.rs`, `graph/{mod,types,mem}.rs`, `rdf_store.rs` (accessor only, 3 lines) |
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| tests | `cargo test -p kr0ki-core graph::` | `38 passed; 0 failed` (includes the 6 earlier `b00t_graph`/`ufo_graph` matches of the filter) |
+| regression | `cargo test -p kr0ki-core rdf_store` | `8 passed; 0 failed` |
+| clippy | `cargo clippy -p kr0ki-core --all-targets -- -D warnings` | exit 0 |
+| panics | non-test `unwrap()`/`expect(` in `graph/mem.rs` | one: `Store::new().expect(..)` |
+
+Defects found by the Claude gate (not by the model's self-report): `cargo fmt` failed although the errand reported it clean; `validate_query` guessed the query form from the first word (`PREFIX … CONSTRUCT …` accepted as a SELECT; `# comment`/`BASE` rejected; update detection by substring).
+
+Adversarial review (fresh context, no tools; Challenger on `mem.rs`+`mod.rs`, Challenger on `types.rs`, Spec-mapper on each):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| mem: `term_to_our` unwraps `Iri::new` on store data → panic | **valid (high)** | reproduced: loading `<urn:> <urn:p> <urn:b> .` returns `Ok(1)`, the next select panicked at `mem.rs:42` with `BadIri("urn:")`; fixed by validating every IRI at load (`BadDocument`) and making the conversion fallible; test `load_refuses_iris_the_api_cannot_represent` |
+| mem: concurrent `load` races / non-atomic | invalid | Oxigraph `Store` is `Send + Sync`; load parses first and inserts in one transaction (`start_transaction`/`commit`) |
+| mem: select re-parses text; load revalidates graph IRI | invalid / harmless | `Select` has a private field, validated at construction; error path is a clean `BadIri` |
+| mem: `export(None)` untested, blank-node graphs untested, count semantics | valid (low) | fixed: tests `export_default_graph_returns_the_requirement_triples`, `blank_node_graph_names_are_not_listed`; doc comment on `load` |
+| types: size cap bypassed by oversized invalid update | invalid | the size check is the first statement of `validate_query` |
+| types: query parsed twice on error | invalid | bounded by `MAX_QUERY_BYTES` (16 KiB) |
+| types: `Iri` allows `?` `#` | invalid | legal IRI components |
+| types: lang-tagged literal also carries datatype | valid (low) | fixed: `language_tagged_literals_carry_no_datatype` |
+| types: no oversized-`Ask` test | valid (low) | fixed: `oversized_ask_is_refused_too` |
+
+Spec-mapper: B5/B6 items mapped to real lines (quoted lines grepped in the source: BOM strip, `start_transaction`, `tx.commit`, row cap, `lines.sort()`, blank-node skip); B1-B4 mapped on `types.rs`. The SERVICE and `from_req_graph` items were not quoted but are pinned by passing tests (`service_federation_makes_no_network_call`, `a_requirements_graph_is_queryable_in_the_default_graph`).
