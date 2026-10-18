@@ -93,7 +93,9 @@ impl Rows {
             let mut obj = serde_json::Map::new();
             for (i, cell) in row.iter().enumerate() {
                 if let Some(term) = cell {
-                    obj.insert(self.vars[i].clone(), term_json(term));
+                    if let Some(var) = self.vars.get(i) {
+                        obj.insert(var.clone(), term_json(term));
+                    }
                 }
             }
             row_objs.push(serde_json::Value::Object(obj));
@@ -324,6 +326,20 @@ mod tests {
             Err(GraphError::Query(_))
         ));
         assert!(Select::parse("SELECT * WHERE { ?s ?p \"service\" } ").is_ok());
+    }
+
+    #[test]
+    fn rows_with_more_cells_than_variables_do_not_panic() {
+        let rows = Rows {
+            vars: vec!["a".into()],
+            rows: vec![vec![
+                Some(Term::Blank("x".into())),
+                Some(Term::Blank("y".into())),
+            ]],
+            truncated: false,
+        };
+        let j = rows.to_sparql_json();
+        assert_eq!(j["rows"][0].as_object().unwrap().len(), 1);
     }
 
     #[test]
