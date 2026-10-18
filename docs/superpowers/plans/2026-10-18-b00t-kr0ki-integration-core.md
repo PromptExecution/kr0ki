@@ -249,7 +249,7 @@ For each task:
 
 ### Task 8: `/graph*` and `/views*` routes
 
-**Files:** Create `crates/kr0ki-server/src/graph_routes.rs`, `crates/kr0ki-server/tests/graph_routes.rs`; Modify `crates/kr0ki-server/src/app.rs` (registration only), `crates/kr0ki-server/src/gateway.rs` (`ROUTES`).
+**Files:** Create `crates/kr0ki-server/src/graph_routes.rs`; Modify `crates/kr0ki-server/src/app.rs` (module via `#[path]`, `router_with_graph`, one `.merge`), `crates/kr0ki-server/src/gateway.rs` (`ROUTES` and the route-scan test), `crates/kr0ki-server/src/main.rs` (read the graph config at startup, fail fast), `crates/kr0ki-server/tests/http.rs` (append-only: the new tests reuse its helpers; a separate test file would have had to duplicate `AppState` construction). Amended during T8: the persistent backend means `run`/`export` use the configured backend, not a request-supplied graph, so they are `GET`; requirements graphs stay on the per-request `/sparql*` routes.
 
 **Interfaces:**
 - Consumes: `GraphBackend`, `MemBackend`, `OxigraphHttp`, `GoalBuilder`-lowered `Select`/`Ask`, `ShapeSpec`/`violations`, `ViewStore`/`GraphView`.
