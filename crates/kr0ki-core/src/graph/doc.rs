@@ -65,8 +65,7 @@ pub(crate) fn parse_document(
 }
 
 /// Canonical N-Triples for `quads` (graph name dropped), one triple per line, lines sorted,
-/// newline-terminated. Not used by the in-memory backend; the HTTP backend sends this on the wire.
-#[allow(dead_code)]
+/// newline-terminated. The HTTP backend sends this on the wire.
 pub(crate) fn to_ntriples(quads: &[Quad]) -> Result<String, GraphError> {
     let mut lines = Vec::with_capacity(quads.len());
     for q in quads {
