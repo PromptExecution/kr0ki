@@ -176,7 +176,7 @@ For each task:
 
 ### Task 4: Shapes as `Satisfies<ShapeSpec>`, cross-checked against SPARQL
 
-**Files:** Create `crates/kr0ki-core/src/graph/shapes.rs`; Modify `graph/mod.rs`.
+**Files:** Create `crates/kr0ki-core/src/graph/shapes.rs`; Modify `graph/mod.rs` and `graph/ontology.rs` (add `class Text` and `prop Id: Requirement -> Text = "id"` to `req` so the shape queries can select requirement ids through typed goals).
 
 **Interfaces:**
 - Consumes: `ReqGraph`, `ReqNode` (existing `rdf_store`), `Satisfies`, `SatisfiesResult`, `Disposition` from `ufo_types::satisfies`, goals and lowering (T2), `MemBackend` (T1).
