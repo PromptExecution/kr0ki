@@ -162,7 +162,7 @@ For each task:
 
 ### Task 3: `OxigraphHttp` backend and latency harness
 
-**Files:** Create `crates/kr0ki-core/src/graph/http.rs`, `crates/kr0ki-core/examples/graph_bench.rs`; Modify `graph/mod.rs` and `graph/types.rs` (refuse `SERVICE` patterns in `Select::parse`/`Ask::parse`: **found live in T7, the Oxigraph server image performs federation**, so a `SERVICE` query would make the container send outbound HTTP; update `service_federation_makes_no_network_call` in `mem.rs` to expect the parse-time refusal).
+**Files:** Create `crates/kr0ki-core/src/graph/http.rs`, `crates/kr0ki-core/examples/graph_bench.rs`; Create `graph/doc.rs` (shared document parser: BOM, size cap, every IRI incl. literal datatypes checked, canonical N-Triples for the wire); Modify `graph/mod.rs`, `graph/mem.rs` (use it) and `graph/types.rs` (refuse `SERVICE` patterns in `Select::parse`/`Ask::parse`: **found live in T7, the Oxigraph server image performs federation**, so a `SERVICE` query would make the container send outbound HTTP; update `service_federation_makes_no_network_call` in `mem.rs` to expect the parse-time refusal).
 
 **Interfaces:**
 - Consumes: the `GraphBackend` trait and `backend_contract` (T1), the endpoint names recorded in T0.
