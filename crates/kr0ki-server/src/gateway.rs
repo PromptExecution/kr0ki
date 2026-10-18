@@ -227,6 +227,10 @@ pub const ROUTES: &[(&str, &str, Option<&str>)] = &[
     ("POST", "/sparql", Some("model.read")),
     ("POST", "/sparql/shapes", Some("model.read")),
     ("POST", "/sparql/rollup", Some("model.read")),
+    ("POST", "/graph/load", Some("model.commit")),
+    ("GET", "/graph/graphs", Some("model.read")),
+    ("POST", "/graph/select", Some("model.read")),
+    ("POST", "/graph/ask", Some("model.read")),
     ("POST", "/sysml/validate", Some("model.read")),
     ("POST", "/sysml/parse", Some("model.read")),
     ("POST", "/sysml/symbols", Some("model.read")),
@@ -627,6 +631,7 @@ mod tests {
     fn registered() -> BTreeSet<String> {
         let mut all = route_literals(include_str!("app.rs"));
         all.extend(route_literals(include_str!("docs.rs")));
+        all.extend(route_literals(include_str!("graph_routes.rs")));
         all
     }
 

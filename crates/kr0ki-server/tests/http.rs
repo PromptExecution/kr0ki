@@ -2835,3 +2835,90 @@ async fn requirements_sync_rejects_bad_bodies_and_needs_a_configured_server() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+// ---- /graph* routes wired into the real router ----
+fn graph_app(
+    cfg: Arc<app::graph_routes::GraphConfig>,
+    mode: app::gateway::AuthMode,
+) -> axum::Router {
+    let state = test_state("graph-wired");
+    let contract = state.contract.clone();
+    app::router_with_graph(
+        state,
+        Arc::new(app::gateway::Gateway::new(mode, None)),
+        contract,
+        cfg,
+    )
+}
+
+async fn send_graph(app: axum::Router, req: Request<Body>) -> (StatusCode, serde_json::Value) {
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 22)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn wired_graph_routes_round_trip_through_the_gateway() {
+    let cfg = Arc::new(app::graph_routes::GraphConfig::mem());
+    let load = Request::post("/graph/load?graph=urn:kr0ki:graph:t")
+        .header("content-type", "text/turtle")
+        .body(Body::from("<urn:a> <urn:p> <urn:b> ."))
+        .unwrap();
+    let (s, b) = send_graph(graph_app(cfg.clone(), app::gateway::AuthMode::Open), load).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = send_graph(
+        graph_app(cfg, app::gateway::AuthMode::Open),
+        Request::get("/graph/graphs").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["graphs"], serde_json::json!(["urn:kr0ki:graph:t"]));
+}
+
+#[tokio::test]
+async fn a_read_only_identity_can_query_but_not_load() {
+    use app::gateway::{AuthMode, Identity};
+    let ids = || {
+        AuthMode::Identities(vec![
+            Identity::new("reader", &["model.read"], "tok-reader"),
+            Identity::new("committer", &["model.read", "model.commit"], "tok-commit"),
+        ])
+    };
+    let cfg = Arc::new(app::graph_routes::GraphConfig::mem());
+    let with = |tok: Option<&str>, mut req: Request<Body>| {
+        if let Some(t) = tok {
+            req.headers_mut()
+                .insert("authorization", format!("Bearer {t}").parse().unwrap());
+        }
+        req
+    };
+    let load = || {
+        Request::post("/graph/load?graph=urn:kr0ki:graph:t")
+            .header("content-type", "text/turtle")
+            .body(Body::from("<urn:a> <urn:p> <urn:b> ."))
+            .unwrap()
+    };
+    let list = || Request::get("/graph/graphs").body(Body::empty()).unwrap();
+    let (s, _) = send_graph(
+        graph_app(cfg.clone(), ids()),
+        with(Some("tok-reader"), load()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = send_graph(graph_app(cfg.clone(), ids()), with(None, load())).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, b) = send_graph(
+        graph_app(cfg.clone(), ids()),
+        with(Some("tok-commit"), load()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = send_graph(graph_app(cfg, ids()), with(Some("tok-reader"), list())).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+}
