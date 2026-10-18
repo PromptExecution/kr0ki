@@ -335,3 +335,25 @@ Chunks: A `graph/{mod,types}.rs`, B `graph/{mem,doc}.rs`, C `graph/http.rs`, D `
 ### Process finding: the same fix needed a specification correction
 
 My first version of the runaway-query test (400 triples, three-pattern cross join) took 64 s: the server correctly answered 503 at the deadline, but the abandoned blocking thread kept evaluating and the tokio test runtime waits for it on shutdown, in two test binaries. Measured throughput was about 1M solutions/s, so the test was resized (150 triples, 50 ms deadline): 3.7 s, same assertions.
+
+## Final merge gate (definitive run on HEAD `44a876b`, 2026-10-18)
+
+| Gate | Command | Observation |
+|---|---|---|
+| G1 | `cargo fmt --all -- --check` | exit 0 |
+| G2 | `cargo clippy --workspace --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| G3 | `cargo test --workspace` | exit 0; **968 passed, 0 failed, 25 ignored**; `real 7m22.994s` (T0 baseline for `kr0ki-core` + `kr0ki-server`: 638 passing tests, fmt/clippy clean) |
+| G3b | removed test attributes vs `main` | `git diff main...HEAD -U0 \| grep -cE '^-.*#\[(tokio::)?test\]'` = 0; only 7 lines were removed from existing files, all wiring/usage text (`main.rs` ×4, `delegate-qwen38.sh` ×3) |
+| G4 | `KR0KI_TEST_OXIGRAPH=http://127.0.0.1:7878 cargo test -p kr0ki-core --lib graph::http -- --ignored --test-threads=1` | `live_oxigraph_satisfies_the_backend_contract`, `live_round_trip_keeps_languages_and_datatypes`, `live_default_graph_export_works`: `3 passed; 0 failed` against the pinned container |
+| G5 | `bash scripts/tests/b00t-discover.test.sh`; `bash scripts/tests/oxigraph-up.test.sh` | `PASS=15 FAIL=0`; `PASS=9 FAIL=0` |
+| G6 | `git diff --name-only main...HEAD` | 27 files, all in the plan's file table or its documented amendments; no stray files |
+| G7 | this file | every NEO-CODER finding has a triage entry; the T3 benchmark output is recorded |
+| G8 | ten fresh-context chunks | triaged above; 3 valid findings fixed, 2 valid-low findings accepted with a documented follow-up, 1 chunk discarded as fabricated |
+
+### Merge decision
+
+Zero valid findings are open *except two explicitly accepted, low-severity follow-ups*, which are the owner's to re-rank:
+1. The `SERVICE` refusal matches a serialisation string (`to_sse()`); it is pinned by `Cargo.lock` and a seven-position test. Follow-up: walk the algebra.
+2. The Oxigraph container is reachable from other containers on the default podman network (unauthenticated read-write). Follow-up: a dedicated podman network.
+
+Not merged and not claimed: pushing, a PR, the stream bridge, the evidence bridge, pi using b00t as a live tool, conformant SHACL, and the budget layer (see "Not in this plan"). The Oxigraph container started during testing (`kr0ki-oxigraph`, pinned digest) is left running.
