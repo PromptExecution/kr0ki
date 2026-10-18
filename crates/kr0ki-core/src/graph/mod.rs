@@ -1,3 +1,4 @@
+mod doc;
 pub mod goal;
 pub mod mem;
 pub mod ontology;

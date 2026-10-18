@@ -1,6 +1,7 @@
-use crate::graph::{Ask, Format, GraphBackend, GraphError, Iri, Rows, Select, Term, MAX_DOC_BYTES};
+use crate::graph::doc::parse_document;
+use crate::graph::{Ask, Format, GraphBackend, GraphError, Iri, Rows, Select, Term};
 use crate::rdf_store::{RdfStore, ReqGraph, MAX_ROWS};
-use oxigraph::io::{RdfFormat, RdfParser, RdfSerializer};
+use oxigraph::io::{RdfFormat, RdfSerializer};
 use oxigraph::model::{GraphNameRef, NamedNode};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use oxigraph::store::Store;
@@ -27,13 +28,6 @@ impl MemBackend {
 impl Default for MemBackend {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn format_to_oxrdf(f: Format) -> RdfFormat {
-    match f {
-        Format::Turtle => RdfFormat::Turtle,
-        Format::NTriples => RdfFormat::NTriples,
     }
 }
 
@@ -68,45 +62,7 @@ fn term_to_our(t: &oxigraph::model::Term) -> Result<Term, GraphError> {
 
 impl GraphBackend for MemBackend {
     async fn load(&self, graph: &Iri, format: Format, body: &[u8]) -> Result<usize, GraphError> {
-        if body.len() > MAX_DOC_BYTES {
-            return Err(GraphError::TooLarge {
-                what: "document",
-                limit: MAX_DOC_BYTES,
-            });
-        }
-        let mut data = body.to_vec();
-        if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            data.drain(0..3);
-        }
-        let named =
-            NamedNode::new(graph.as_str()).map_err(|e| GraphError::BadIri(e.to_string()))?;
-        let parser =
-            RdfParser::from_format(format_to_oxrdf(format)).with_default_graph(named.clone());
-        let quads = parser
-            .for_slice(&data)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| GraphError::BadDocument(e.to_string()))?;
-        // Validate all IRIs before inserting anything.
-        for q in &quads {
-            if let oxigraph::model::NamedOrBlankNode::NamedNode(n) = &q.subject {
-                Iri::new(n.as_str()).map_err(|e| {
-                    GraphError::BadDocument(format!("IRI not accepted by this API: {e}"))
-                })?;
-            }
-            Iri::new(q.predicate.as_str()).map_err(|e| {
-                GraphError::BadDocument(format!("IRI not accepted by this API: {e}"))
-            })?;
-            if let oxigraph::model::Term::NamedNode(n) = &q.object {
-                Iri::new(n.as_str()).map_err(|e| {
-                    GraphError::BadDocument(format!("IRI not accepted by this API: {e}"))
-                })?;
-            }
-            if let oxigraph::model::GraphName::NamedNode(n) = &q.graph_name {
-                Iri::new(n.as_str()).map_err(|e| {
-                    GraphError::BadDocument(format!("IRI not accepted by this API: {e}"))
-                })?;
-            }
-        }
+        let quads = parse_document(graph, format, body)?;
         let count = quads.len();
         let mut tx = self
             .store
@@ -213,6 +169,7 @@ impl GraphBackend for MemBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::MAX_DOC_BYTES;
 
     #[tokio::test]
     async fn mem_backend_satisfies_the_contract() {
@@ -260,13 +217,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_federation_makes_no_network_call() {
-        let b = MemBackend::new();
-        let q =
-            Select::parse("SELECT * WHERE { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } }").unwrap();
-        let started = std::time::Instant::now();
-        assert!(matches!(b.select(&q).await, Err(GraphError::Query(_))));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    async fn service_federation_is_refused_before_any_backend_sees_it() {
+        let q = Select::parse("SELECT * WHERE { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } }");
+        assert!(matches!(q, Err(GraphError::Query(_))));
     }
 
     #[tokio::test]
