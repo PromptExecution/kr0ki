@@ -536,6 +536,14 @@ sysml-api-up:
 sysml-api-down:
     -podman rm -f kr0ki-sysml-api-app kr0ki-sysml-pg
 
+# Oxigraph triple store lifecycle (loopback :7878). Image pinned by digest.
+oxigraph-up:
+    scripts/oxigraph-up.sh up
+oxigraph-down:
+    scripts/oxigraph-up.sh down
+oxigraph-status:
+    scripts/oxigraph-up.sh status
+
 # Live write-path tests against the OMG pilot server (`just sysml-api-up` first). Creates a throwaway project.
 test-live-sysml:
     #!/usr/bin/env bash
