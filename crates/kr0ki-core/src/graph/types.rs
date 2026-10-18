@@ -294,6 +294,12 @@ mod tests {
     }
 
     #[test]
+    fn oversized_ask_is_refused_too() {
+        let q = format!("ASK {{ ?s ?p ?o }} # {}", "x".repeat(MAX_QUERY_BYTES));
+        assert!(matches!(Ask::parse(&q), Err(GraphError::TooLarge { .. })));
+    }
+
+    #[test]
     fn rows_serialise_like_rdf_store() {
         let rows = Rows {
             vars: vec![
