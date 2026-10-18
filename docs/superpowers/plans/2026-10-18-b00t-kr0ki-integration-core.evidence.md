@@ -104,3 +104,34 @@ Adversarial review (fresh context, no tools; Challenger on `mem.rs`+`mod.rs`, Ch
 | types: no oversized-`Ask` test | valid (low) | fixed: `oversized_ask_is_refused_too` |
 
 Spec-mapper: B5/B6 items mapped to real lines (quoted lines grepped in the source: BOM strip, `start_transaction`, `tx.commit`, row cap, `lines.sort()`, blank-node skip); B1-B4 mapped on `types.rs`. The SERVICE and `from_req_graph` items were not quoted but are pinned by passing tests (`service_federation_makes_no_network_call`, `a_requirements_graph_is_queryable_in_the_default_graph`).
+
+## T2: ontology DSL, typed goals, lowering
+
+Errand sequence: T2 errand with the macro definitions and all test code supplied (exit 0) → Claude gate **failed** (fmt exit 1; clippy 5 × `unused Result`) although the errand reported both clean → fix1 (exit 0) → review → fix2 (exit 0).
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `graph/{ontology,goal}.rs` (new), `graph/mod.rs` (mods + re-exports) |
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| tests | `cargo test -p kr0ki-core graph::` | `48 passed; 0 failed` |
+| doc-test | `cargo test -p kr0ki-core --doc graph` | `1 passed` (the `compile_fail` test). Reason verified separately: building the same snippet as an example gives `error[E0308]: mismatched types`, i.e. the domain check, not an unresolved import |
+| regression | `cargo test -p kr0ki-core rdf_store` | `8 passed` |
+| clippy | `cargo clippy -p kr0ki-core --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| panics | non-test `unwrap()`/`expect(` in `goal.rs`, `ontology.rs` | none |
+
+Defects found by the Claude gate and reading the code (not by the model): the self-reported "fmt passes, clippy clean" was false; **`in_graph` wrapped every pattern in the final scope, including goals added before the call** (spec: only goals added after); the `validate_var_name(..).map_err(..)` results were discarded (clippy `-D warnings` error); a missing test for that scoping (added: `in_graph_scopes_only_the_goals_added_after_it`).
+
+Adversarial review (fresh context, no tools):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| `predicate_iri::<P>()` "fails to compile", `declared_alignments` "not visible" | invalid | the crate compiles and 48 tests exercise both paths |
+| `Var::new` should validate (deferred to select/ask) | invalid | `const fn` cannot return an error; injection is refused at `select`/`ask` and pinned by `a_variable_name_cannot_inject` |
+| "unwrap in tests violates C7" | invalid | C7 covers non-test code; grep confirms none |
+| empty goal lowers to a vacuous `ASK { }` | valid (low) | fixed: `an_empty_goal_is_refused` |
+| duplicate validator functions (Spec-mapper) | valid (low) | fixed: one `fn validate_`remains |
+| `absent` uses a blank-node placeholder `_:absentN` rather than `?_absentN` | accepted | semantically equivalent in a pattern, unique per call; `absent_finds_unsatisfied_requirements` runs it end to end |
+
+The Challenger's output contained several self-retracted findings ("No defect here"); it was noisy but every valid finding was independently reproducible or checkable.
+
+Spec-mapper: C1-C7 each mapped to named functions and lines; none NONE.
