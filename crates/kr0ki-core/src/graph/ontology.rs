@@ -40,6 +40,8 @@ ontology! {
     pub mod req = "urn:kr0ki:req#" {
         class Requirement = "Requirement";
         class Element = "Element";
+        class Text = "Text";
+        prop Id: Requirement -> Text = "id";
         prop DerivedFrom: Requirement -> Requirement = "derivedFrom";
         prop DependsOn: Requirement -> Requirement = "dependsOn";
         prop SatisfiedBy: Requirement -> Element = "satisfiedBy";
