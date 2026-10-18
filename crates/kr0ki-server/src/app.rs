@@ -31,6 +31,8 @@ pub type Service = RenderService<HttpKrokiBackend>;
 pub mod assurance;
 #[path = "gateway.rs"]
 pub mod gateway;
+#[path = "graph_routes.rs"]
+pub mod graph_routes;
 #[path = "health.rs"]
 pub mod health;
 
@@ -103,6 +105,21 @@ pub fn router_with_gateway(
     state: AppState,
     gateway: Arc<gateway::Gateway>,
     contract: Arc<super::contract::ContractReference>,
+) -> Router {
+    router_with_graph(
+        state,
+        gateway,
+        contract,
+        Arc::new(graph_routes::GraphConfig::default()),
+    )
+}
+
+/// The router with a [`gateway::Gateway`] and a graph backend (`/graph/*` routes).
+pub fn router_with_graph(
+    state: AppState,
+    gateway: Arc<gateway::Gateway>,
+    contract: Arc<super::contract::ContractReference>,
+    graph: Arc<graph_routes::GraphConfig>,
 ) -> Router {
     let r = Router::new()
         .route("/", get(root))
@@ -201,6 +218,7 @@ pub fn router_with_gateway(
         .route("/cache/:key", get(cache_get))
         .merge(crate::docs::routes())
         .merge(assurance::routes())
+        .merge(graph_routes::routes(graph))
         .with_state(state);
 
     let r = r.layer(axum::middleware::from_fn(move |req, next| {
