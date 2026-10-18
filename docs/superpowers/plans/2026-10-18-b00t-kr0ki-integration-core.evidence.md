@@ -135,3 +135,46 @@ Adversarial review (fresh context, no tools):
 The Challenger's output contained several self-retracted findings ("No defect here"); it was noisy but every valid finding was independently reproducible or checkable.
 
 Spec-mapper: C1-C7 each mapped to named functions and lines; none NONE.
+
+## T7: pinned Oxigraph container lifecycle
+
+Errand sequence: T7 errand (1200 s timeout; the two scripts existed, `justfile` untouched, the **test script was full of debugging leftovers and called the real script before any stub was installed**) → test rewrite with the harness supplied (exit 0) → review → fix2 (exit 0).
+
+**Process incident (mine).** I ran the model-written test script without reading it first. Because it invoked the real `oxigraph-up.sh up` before installing stubs, it executed the real `podman`, which started the real `kr0ki-oxigraph` container (memory-capped, loopback-only; harmless, and the intended service). Since then I read every model-written test harness before running it, and the T7 test now aborts if the resolved `podman` is not the stub (`ABORT: real podman on PATH`, line 18, before the first call at line 44). Verified: running the final tests leaves the real container's id unchanged.
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `justfile` (3 recipes), `scripts/oxigraph-up.sh`, `scripts/tests/oxigraph-up.test.sh` |
+| syntax | `bash -n` ×2 | ok |
+| tests | `bash scripts/tests/oxigraph-up.test.sh` | `PASS=9 FAIL=0` |
+| recipes | `just --list \| grep -c oxigraph` | `3` |
+| live | `just oxigraph-down; just oxigraph-up` | `Oxigraph up: http://127.0.0.1:7878`, exit 0 |
+| live query | `POST /query` `ASK {}` with `Accept: application/sparql-results+json` | HTTP 200 `{"head":{},"boolean":true}` |
+| status | `just oxigraph-status` | `up ghcr.io/oxigraph/oxigraph@sha256:7532c1f9…`, exit 0 |
+| hardening (host `/proc/<pid>/status`) | `CapEff` / `CapBnd` / `NoNewPrivs` | `0000000000000000` / `0000000000000000` / `1`; `podman inspect`: `Memory=2147483648`, `ReadonlyRootfs=true`; `podman port`: `7878/tcp -> 127.0.0.1:7878`; `ss -ltn`: only `127.0.0.1:7878` |
+
+### Endpoint verification (T0 step 3 carry-over), against the live container
+
+| Request | Result |
+|---|---|
+| `POST /query` `Content-Type: application/sparql-query` | 200, SPARQL JSON |
+| `POST /store?graph=urn:kr0ki:graph:probe` `Content-Type: text/turtle` | 201 |
+| `POST /query` `SELECT … GRAPH <…probe>` | `{"head":{"vars":["s"]},"results":{"bindings":[{"s":{"type":"uri","value":"urn:a"}}]}}` |
+| `GET /store?graph=…` `Accept: application/n-triples` | `<urn:a> <urn:p> <urn:b> .` |
+| `DELETE /store?graph=…` | 204 |
+
+### Finding: the server image performs SPARQL federation (SSRF risk)
+
+`POST /query` with `SELECT * WHERE { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } }` returned HTTP 200 and the container logged `Internal server error while streaming results: The port 1 is not allowed for HTTP(S) because it is dedicated to an other use`. So the server **did** attempt an outbound HTTP request and was stopped only by a built-in port deny list; the image has the http-client feature that the embedded `default-features=false` build lacks. Consequence: the `OxigraphHttp` backend must refuse `SERVICE` before sending a query. Plan amended: T3 also changes `Select::parse`/`Ask::parse` to refuse `SERVICE` patterns, and the T1 MemBackend federation test is updated to the parse-time refusal.
+
+Adversarial review (fresh context):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| timeout path (D3 exit 1) never exercised because stub `curl` always succeeds | **valid (med)** | fixed: `KR0KI_OXIGRAPH_WAIT_S` + test `up times out with exit 1` |
+| `up` prints the container id from `podman run -d` | valid (low) (Spec-mapper "not called for") | fixed: stdout redirected; test `up prints single banner line` |
+| `status` filter matches substrings | invalid | measured: `podman ps --filter 'name=^kr0ki-sysml-p$'` returns nothing while the unanchored form returns `kr0ki-sysml-pg`; the anchors are honoured |
+| `podman run` failure unchecked | invalid | script has `set -euo pipefail` (line 3) |
+| `down` keeps the volume | invalid | persistence is the purpose; not a spec item |
+| env values unvalidated; `up` always recreates | invalid | podman errors clearly; the spec says "first removes any old container" |
+| Spec-mapper D5 `NONE` | invalid | my prompt omitted the justfile; D5 verified directly (`just --list` shows 3 recipes) |
