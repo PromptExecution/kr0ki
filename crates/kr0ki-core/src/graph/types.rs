@@ -184,7 +184,14 @@ fn validate_query(
         });
     }
     match spargebra::SparqlParser::new().parse_query(q) {
-        Ok(parsed) if is_expected_form(&parsed) => Ok(()),
+        Ok(parsed) if is_expected_form(&parsed) => {
+            if parsed.to_sse().contains("(service ") {
+                return Err(GraphError::Query(
+                    "SERVICE federation is not allowed".to_string(),
+                ));
+            }
+            Ok(())
+        }
         Ok(_) => Err(GraphError::NotReadOnly),
         Err(e) => {
             if spargebra::SparqlParser::new().parse_update(q).is_ok() {
@@ -297,6 +304,26 @@ mod tests {
     fn oversized_ask_is_refused_too() {
         let q = format!("ASK {{ ?s ?p ?o }} # {}", "x".repeat(MAX_QUERY_BYTES));
         assert!(matches!(Ask::parse(&q), Err(GraphError::TooLarge { .. })));
+    }
+
+    #[test]
+    fn service_patterns_are_refused_wherever_they_appear() {
+        for q in [
+            "SELECT * WHERE { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } }",
+            "SELECT * WHERE { SERVICE SILENT <http://127.0.0.1:1/> { ?s ?p ?o } }",
+            "SELECT * WHERE { OPTIONAL { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } } }",
+            "SELECT * WHERE { { SELECT * WHERE { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } } } }",
+            "SELECT * WHERE { { ?s ?p ?o } UNION { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } } }",
+            "SELECT * WHERE { GRAPH <urn:g> { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } } }",
+            "SELECT * WHERE { ?s ?p ?o FILTER EXISTS { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } } }",
+        ] {
+            assert!(matches!(Select::parse(q), Err(GraphError::Query(_))), "{q}");
+        }
+        assert!(matches!(
+            Ask::parse("ASK { SERVICE <http://127.0.0.1:1/> { ?s ?p ?o } }"),
+            Err(GraphError::Query(_))
+        ));
+        assert!(Select::parse("SELECT * WHERE { ?s ?p \"service\" } ").is_ok());
     }
 
     #[test]

@@ -1,8 +1,11 @@
+mod doc;
 pub mod goal;
+pub mod http;
 pub mod mem;
 pub mod ontology;
 pub mod types;
 pub use goal::{GoalBuilder, Var};
+pub use http::{OxigraphHttp, MAX_RESPONSE_BYTES};
 pub use mem::MemBackend;
 pub use ontology::{
     alignment_turtle, b00t, declared_alignments, req, Aligned, Class, Property, B00T_NS,
@@ -68,4 +71,5 @@ pub(crate) async fn backend_contract<B: GraphBackend>(b: &B) {
     sorted.sort();
     assert_eq!(lines, sorted);
     assert_eq!(lines.len(), 3);
+    assert_eq!(b.export(None).await.unwrap(), "");
 }
