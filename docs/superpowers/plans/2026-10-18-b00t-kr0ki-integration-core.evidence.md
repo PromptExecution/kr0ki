@@ -225,3 +225,33 @@ Release build took 5m41s (`real 5m45s`, user 16m17s) on this 4-core host. Caveat
 Unmapped clauses from the Spec-mapper (percent-encoding, `Unavailable` mapping, 400 vs 413 mapping) were checked directly: `.query(&[("graph", …)])` at three call sites, `Unavailable` at every send/read, and tests `export_of_a_named_graph_percent_encodes_the_iri` / `http_errors_map_to_graph_errors`.
 
 Scope note: the last fix errand also changed `mem.rs` (3 lines: an empty graph exports `""`); `mem.rs` is in T3's file list.
+
+## T4: shapes as `Satisfies<ShapeSpec>`, cross-checked against SPARQL
+
+Errand sequence: T4 errand (1800 s timeout; left `shapes.rs` not compiling) → fix1 with a linear-time iterative Tarjan supplied (1200 s timeout, compiled, 6/7 tests) → fix2 with the corrected `shape_query` supplied (exit 0) → review → fix3 (1200 s timeout, tests added but implementation **not** written) → fix4 mechanical (exit 0).
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `graph/shapes.rs` (new), `graph/mod.rs` (mod + re-export), `graph/ontology.rs` (`Text`, `Id`: 2 lines) |
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| tests | `cargo test -p kr0ki-core --lib graph::` | `78 passed; 0 failed; 3 ignored` (10 in `graph::shapes`) |
+| regression | `cargo test -p kr0ki-core --lib rdf_store` | `8 passed` |
+| clippy | `cargo clippy -p kr0ki-core --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| panics | non-test `unwrap()`/`expect(` in `shapes.rs` | 0 |
+| cross-check | `pure_and_sparql_forms_agree_for_every_shape` | passes: for all five shapes, the ids from pure Rust (`violations`) equal the ids from the lowered SPARQL run on `MemBackend`; the test graph mixes `derive` and `derivedFrom` edges, a 2-node cycle, an over-allocation (0.7 + 0.5) and an exact 1.0 (0.6 + 0.4) |
+
+Defects found by the Claude gate (not by the model's self-report): the first errand's cycle detection was a per-node BFS with a convoluted back-trace (did not compile; quadratic on the 20,000-node chain test); the typed goals for `unsatisfied`/`unverified` never bound `?id`, so the SPARQL form returned nothing (the parity test caught it); 6 non-test `unwrap()`; test-only imports in non-test scope (clippy).
+
+**Process incident.** After the timed-out fix3 errand, `cargo test` for the worktree reported `Fresh` and listed no `graph::shapes` tests, though `shapes.rs` had tests: the errand's `cargo` had been killed mid-build, leaving a stale fingerprint. `touch` did not invalidate it. `cargo clean -p kr0ki-core` (it removed 6,955 files, 12.2 GiB of cached artifacts, so other builds recompile once) restored honest results: 8 pass, 2 fail (the two new tests), which then drove fix4. Lesson recorded: after any timed-out errand, rebuild before trusting a "tests pass" or "no tests" reading.
+
+Adversarial review (fresh context):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| derivation-cycle SPARQL misses `derive` edges | invalid | the store maps `derive` to `derivedFrom`; the parity test graph mixes both kinds and passes |
+| duplicate node ids make pure and SPARQL forms diverge | valid (low) | fixed: `satisfies` returns `Unknown` for duplicate ids (`ill_formed_input_is_unknown_not_a_confident_answer`) |
+| NaN / infinite / negative shares give a confident wrong answer | valid (low) | fixed: `Unknown`; a share of 1.5 stays a genuine violation |
+| unknown shape name would be reported `Satisfied` (Spec-mapper "NOT REQUIRED: `_ => Vec::new()`") | valid (low-med) | fixed: `an_unknown_shape_is_unknown_not_satisfied` |
+| other items | invalid / self-retracted | "threshold inconsistent" retracted in the same answer; edges to unknown nodes are ignored by design (matches the store) |
+
+Spec-mapper (strict format): F1-F4 mapped to quoted lines; F5 `NONE` (a negative requirement, confirmed by grep: 0).
