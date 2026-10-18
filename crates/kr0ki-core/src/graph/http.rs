@@ -12,8 +12,15 @@ pub struct OxigraphHttp {
 
 impl OxigraphHttp {
     pub fn new(base: &str, timeout: std::time::Duration) -> Result<Self, GraphError> {
-        let base = base.trim_end_matches('/');
-        if !base.starts_with("http://") && !base.starts_with("https://") {
+        let trimmed = base.trim_end_matches('/');
+        let url = reqwest::Url::parse(trimmed).map_err(|e| GraphError::BadIri(e.to_string()))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(GraphError::BadIri(base.to_string()));
+        }
+        if url.host().is_none() {
+            return Err(GraphError::BadIri(base.to_string()));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
             return Err(GraphError::BadIri(base.to_string()));
         }
         let client = reqwest::Client::builder()
@@ -23,7 +30,7 @@ impl OxigraphHttp {
             .map_err(|e| GraphError::Unavailable(e.to_string()))?;
         Ok(OxigraphHttp {
             client,
-            base: base.to_string(),
+            base: trimmed.to_string(),
             max_response_bytes: MAX_RESPONSE_BYTES,
         })
     }
@@ -145,6 +152,8 @@ impl OxigraphHttp {
             .header("Accept", "application/n-triples");
         if let Some(g) = graph {
             req = req.query(&[("graph", g.as_str())]);
+        } else {
+            req = req.query(&[("default", "")]);
         }
         let resp = req
             .send()
@@ -171,8 +180,12 @@ fn decode_rows(bytes: &[u8]) -> Result<Rows, GraphError> {
         .ok_or_else(|| GraphError::Backend("missing head.vars".into()))?;
     let vars: Vec<String> = head
         .iter()
-        .map(|x| x.as_str().unwrap_or_default().to_string())
-        .collect();
+        .map(|x| {
+            x.as_str()
+                .ok_or_else(|| GraphError::Backend("head.vars entry is not a string".into()))
+                .map(|s| s.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let bindings = v["results"]["bindings"]
         .as_array()
         .ok_or_else(|| GraphError::Backend("missing results.bindings".into()))?;
@@ -183,12 +196,12 @@ fn decode_rows(bytes: &[u8]) -> Result<Rows, GraphError> {
             truncated = true;
             break;
         }
+        let b_obj = b
+            .as_object()
+            .ok_or_else(|| GraphError::Backend("binding is not an object".into()))?;
         let mut row = Vec::new();
         for var in &vars {
-            let cell = b[var]
-                .as_object()
-                .map(|o| decode_term(&serde_json::Value::Object(o.clone())))
-                .transpose()?;
+            let cell = b_obj.get(var).map(decode_term).transpose()?;
             row.push(cell);
         }
         rows.push(row);
@@ -267,11 +280,11 @@ impl GraphBackend for OxigraphHttp {
 
     async fn export(&self, graph: Option<&Iri>) -> Result<String, GraphError> {
         let text = self.get_store(graph).await?;
-        if text.is_empty() {
-            return Ok("".to_string());
-        }
         let mut lines: Vec<&str> = text.lines().collect();
         lines.sort();
+        if lines.is_empty() {
+            return Ok("".to_string());
+        }
         Ok(lines.join("\n") + "\n")
     }
 
@@ -503,6 +516,154 @@ mod tests {
         for g in b.graphs().await.unwrap() {
             b.drop_graph(&g).await.unwrap();
         }
+    }
+
+    async fn capture_server(
+        status: u16,
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let mut seen = Vec::new();
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                    if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let line = String::from_utf8_lossy(&seen)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let _ = tx.send(line);
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    #[tokio::test]
+    async fn export_of_the_default_graph_asks_for_default() {
+        let (base, rx) = capture_server(200, "application/n-triples", b"".to_vec()).await;
+        client(&base).export(None).await.unwrap();
+        let line = rx.await.unwrap();
+        assert!(line.starts_with("GET /store?default"), "{line}");
+    }
+
+    #[tokio::test]
+    async fn export_of_a_named_graph_percent_encodes_the_iri() {
+        let (base, rx) = capture_server(200, "application/n-triples", b"".to_vec()).await;
+        let g = Iri::new("urn:kr0ki:graph:t?x=1&y=2").unwrap();
+        client(&base).export(Some(&g)).await.unwrap();
+        let line = rx.await.unwrap();
+        assert!(line.starts_with("GET /store?graph="), "{line}");
+        assert!(
+            !line.contains("&y=2"),
+            "unencoded ampersand leaked into the query: {line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_bindings_are_errors_but_unbound_variables_are_none() {
+        let q = Select::parse("SELECT ?s WHERE { ?s ?p ?o }").unwrap();
+        let not_object = r#"{"head":{"vars":["s"]},"results":{"bindings":["oops"]}}"#;
+        let base = canned_server(
+            200,
+            "application/sparql-results+json",
+            not_object.as_bytes().to_vec(),
+        )
+        .await;
+        assert!(matches!(
+            client(&base).select(&q).await,
+            Err(GraphError::Backend(_))
+        ));
+        let bad_cell = r#"{"head":{"vars":["s"]},"results":{"bindings":[{"s":"urn:x"}]}}"#;
+        let base = canned_server(
+            200,
+            "application/sparql-results+json",
+            bad_cell.as_bytes().to_vec(),
+        )
+        .await;
+        assert!(matches!(
+            client(&base).select(&q).await,
+            Err(GraphError::Backend(_))
+        ));
+        let bad_var = r#"{"head":{"vars":[7]},"results":{"bindings":[]}}"#;
+        let base = canned_server(
+            200,
+            "application/sparql-results+json",
+            bad_var.as_bytes().to_vec(),
+        )
+        .await;
+        assert!(matches!(
+            client(&base).select(&q).await,
+            Err(GraphError::Backend(_))
+        ));
+        let unbound = r#"{"head":{"vars":["s"]},"results":{"bindings":[{}]}}"#;
+        let base = canned_server(
+            200,
+            "application/sparql-results+json",
+            unbound.as_bytes().to_vec(),
+        )
+        .await;
+        let rows = client(&base).select(&q).await.unwrap();
+        assert_eq!(rows.rows, vec![vec![None]]);
+    }
+
+    #[test]
+    fn base_urls_with_query_fragment_or_no_host_are_refused() {
+        let t = std::time::Duration::from_secs(1);
+        for bad in ["http://h?x=1", "http://h#f", "http://", "ftp://h", "h:7878"] {
+            assert!(
+                matches!(OxigraphHttp::new(bad, t), Err(GraphError::BadIri(_))),
+                "{bad}"
+            );
+        }
+        assert!(OxigraphHttp::new("http://127.0.0.1:7878///", t).is_ok());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a running Oxigraph server (KR0KI_TEST_OXIGRAPH)"]
+    async fn live_default_graph_export_works() {
+        let url = std::env::var("KR0KI_TEST_OXIGRAPH").expect("set KR0KI_TEST_OXIGRAPH");
+        let base = url.trim_end_matches('/').to_string();
+        let b = live().await;
+        let c = reqwest::Client::new();
+        let r = c
+            .post(format!("{base}/store"))
+            .query(&[("default", "")])
+            .header("Content-Type", "application/n-triples")
+            .body("<urn:d> <urn:p> <urn:o> .\n")
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        assert_eq!(b.export(None).await.unwrap(), "<urn:d> <urn:p> <urn:o> .\n");
+        let r = c
+            .delete(format!("{base}/store"))
+            .query(&[("default", "")])
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        assert_eq!(b.export(None).await.unwrap(), "");
     }
 
     #[tokio::test]

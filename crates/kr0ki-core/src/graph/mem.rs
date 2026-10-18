@@ -150,6 +150,9 @@ impl GraphBackend for MemBackend {
         let text = String::from_utf8(buffer).map_err(|e| GraphError::Backend(e.to_string()))?;
         let mut lines: Vec<&str> = text.lines().collect();
         lines.sort();
+        if lines.is_empty() {
+            return Ok("".to_string());
+        }
         Ok(lines.join("\n") + "\n")
     }
 

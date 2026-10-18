@@ -71,4 +71,5 @@ pub(crate) async fn backend_contract<B: GraphBackend>(b: &B) {
     sorted.sort();
     assert_eq!(lines, sorted);
     assert_eq!(lines.len(), 3);
+    assert_eq!(b.export(None).await.unwrap(), "");
 }
