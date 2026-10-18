@@ -2922,3 +2922,56 @@ async fn a_read_only_identity_can_query_but_not_load() {
     let (s, b) = send_graph(graph_app(cfg, ids()), with(Some("tok-reader"), list())).await;
     assert_eq!(s, StatusCode::OK, "{b}");
 }
+
+#[tokio::test]
+async fn views_routes_follow_the_read_and_commit_grants() {
+    use app::gateway::{AuthMode, Identity};
+    let dir = std::env::temp_dir().join(format!("kr0ki-views-http-{}", std::process::id()));
+    let cfg = Arc::new(
+        app::graph_routes::GraphConfig::mem()
+            .with_views(kr0ki_core::graph::ViewStore::open(&dir).unwrap()),
+    );
+    let ids = || {
+        AuthMode::Identities(vec![
+            Identity::new("reader", &["model.read"], "tok-reader"),
+            Identity::new("committer", &["model.read", "model.commit"], "tok-commit"),
+        ])
+    };
+    let with = |tok: &str, mut req: Request<Body>| {
+        req.headers_mut()
+            .insert("authorization", format!("Bearer {tok}").parse().unwrap());
+        req
+    };
+    let put = || {
+        Request::put("/views/v1")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"id":"v1","name":"n","query":"SELECT * WHERE { ?s ?p ?o }","graphs":[]}).to_string(),
+            ))
+            .unwrap()
+    };
+    let (s, _) = send_graph(graph_app(cfg.clone(), ids()), with("tok-reader", put())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, b) = send_graph(graph_app(cfg.clone(), ids()), with("tok-commit", put())).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let (s, b) = send_graph(
+        graph_app(cfg.clone(), ids()),
+        with(
+            "tok-reader",
+            Request::get("/views").body(Body::empty()).unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["views"].as_array().unwrap().len(), 1);
+    let (s, _) = send_graph(
+        graph_app(cfg, ids()),
+        with(
+            "tok-reader",
+            Request::delete("/views/v1").body(Body::empty()).unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let _ = std::fs::remove_dir_all(&dir);
+}
