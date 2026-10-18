@@ -58,6 +58,7 @@ impl GraphBackend for Graph {
 pub struct GraphConfig {
     pub graph: Graph,
     pub views: Option<ViewStore>,
+    pub deadline: std::time::Duration,
 }
 
 impl GraphConfig {
@@ -65,6 +66,7 @@ impl GraphConfig {
         GraphConfig {
             graph: Graph::Mem(MemBackend::new()),
             views: None,
+            deadline: std::time::Duration::from_secs(10),
         }
     }
 
@@ -73,7 +75,14 @@ impl GraphConfig {
         Ok(GraphConfig {
             graph: Graph::Http(b),
             views: None,
+            deadline: std::time::Duration::from_secs(10),
         })
+    }
+
+    #[allow(dead_code)]
+    pub fn with_deadline(mut self, d: std::time::Duration) -> Self {
+        self.deadline = d;
+        self
     }
 
     pub fn with_views(mut self, v: ViewStore) -> Self {
@@ -108,19 +117,63 @@ struct QueryBody {
     query: String,
 }
 
+async fn run_select(cfg: &GraphConfig, q: &Select) -> Result<kr0ki_core::graph::Rows, GraphError> {
+    match &cfg.graph {
+        Graph::Mem(b) => {
+            let b = b.clone();
+            let q = q.clone();
+            let task = tokio::task::spawn_blocking(move || b.select_blocking(&q));
+            tokio::time::timeout(cfg.deadline, task)
+                .await
+                .map_err(|_| GraphError::Unavailable("query deadline exceeded".into()))?
+                .map_err(|_| GraphError::Backend("evaluation task failed".into()))?
+        }
+        Graph::Http(b) => b.select(q).await,
+    }
+}
+
+async fn run_ask(cfg: &GraphConfig, q: &Ask) -> Result<bool, GraphError> {
+    match &cfg.graph {
+        Graph::Mem(b) => {
+            let b = b.clone();
+            let q = q.clone();
+            let task = tokio::task::spawn_blocking(move || b.ask_blocking(&q));
+            tokio::time::timeout(cfg.deadline, task)
+                .await
+                .map_err(|_| GraphError::Unavailable("query deadline exceeded".into()))?
+                .map_err(|_| GraphError::Backend("evaluation task failed".into()))?
+        }
+        Graph::Http(b) => b.ask(q).await,
+    }
+}
+
 fn graph_error(e: GraphError) -> Response {
-    let (status, code) = match &e {
-        GraphError::BadIri(_) => (StatusCode::BAD_REQUEST, "bad_iri"),
-        GraphError::BadDocument(_) => (StatusCode::BAD_REQUEST, "bad_document"),
-        GraphError::Query(_) => (StatusCode::BAD_REQUEST, "invalid_query"),
-        GraphError::NotReadOnly => (StatusCode::BAD_REQUEST, "not_read_only"),
-        GraphError::TooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
-        GraphError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "graph_unavailable"),
-        GraphError::Backend(_) => (StatusCode::BAD_GATEWAY, "graph_backend"),
+    let (status, code, msg) = match &e {
+        GraphError::BadIri(_) => (StatusCode::BAD_REQUEST, "bad_iri", e.to_string()),
+        GraphError::BadDocument(_) => (StatusCode::BAD_REQUEST, "bad_document", e.to_string()),
+        GraphError::Query(_) => (StatusCode::BAD_REQUEST, "invalid_query", e.to_string()),
+        GraphError::NotReadOnly => (StatusCode::BAD_REQUEST, "not_read_only", e.to_string()),
+        GraphError::TooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "too_large", e.to_string()),
+        GraphError::Unavailable(_) => {
+            eprintln!("graph_routes: {e}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "graph_unavailable",
+                "graph backend unavailable".into(),
+            )
+        }
+        GraphError::Backend(_) => {
+            eprintln!("graph_routes: {e}");
+            (
+                StatusCode::BAD_GATEWAY,
+                "graph_backend",
+                "graph backend error".into(),
+            )
+        }
     };
     (
         status,
-        Json(serde_json::json!({ "error": code, "message": e.to_string() })),
+        Json(serde_json::json!({ "error": code, "message": msg })),
     )
         .into_response()
 }
@@ -287,7 +340,7 @@ async fn graph_select(Extension(cfg): Extension<Arc<GraphConfig>>, body: Bytes) 
         Ok(q) => q,
         Err(e) => return graph_error(e),
     };
-    match cfg.graph.select(&query).await {
+    match run_select(&cfg, &query).await {
         Ok(rows) => (StatusCode::OK, Json(rows.to_sparql_json())).into_response(),
         Err(e) => graph_error(e),
     }
@@ -315,7 +368,7 @@ async fn graph_ask(Extension(cfg): Extension<Arc<GraphConfig>>, body: Bytes) -> 
         Ok(q) => q,
         Err(e) => return graph_error(e),
     };
-    match cfg.graph.ask(&query).await {
+    match run_ask(&cfg, &query).await {
         Ok(b) => (StatusCode::OK, Json(serde_json::json!({ "boolean": b }))).into_response(),
         Err(e) => graph_error(e),
     }
@@ -415,12 +468,12 @@ async fn views_run(
         Err(e) => return view_error(e),
     };
     if let Ok(q) = Select::parse(&v.query) {
-        match cfg.graph.select(&q).await {
+        match run_select(&cfg, &q).await {
             Ok(rows) => (StatusCode::OK, Json(rows.to_sparql_json())).into_response(),
             Err(e) => graph_error(e),
         }
     } else if let Ok(q) = Ask::parse(&v.query) {
-        match cfg.graph.ask(&q).await {
+        match run_ask(&cfg, &q).await {
             Ok(b) => (StatusCode::OK, Json(serde_json::json!({ "boolean": b }))).into_response(),
             Err(e) => graph_error(e),
         }
@@ -452,7 +505,7 @@ async fn views_export(
     match format {
         "sparql-json" => {
             if let Ok(q) = Select::parse(&v.query) {
-                match cfg.graph.select(&q).await {
+                match run_select(&cfg, &q).await {
                     Ok(rows) => match serde_json::to_string(&rows.to_sparql_json()) {
                         Ok(body) => ([("content-type", "application/sparql-results+json")], body)
                             .into_response(),
@@ -461,7 +514,7 @@ async fn views_export(
                     Err(e) => graph_error(e),
                 }
             } else if let Ok(q) = Ask::parse(&v.query) {
-                match cfg.graph.ask(&q).await {
+                match run_ask(&cfg, &q).await {
                     Ok(b) => match serde_json::to_string(&serde_json::json!({ "boolean": b })) {
                         Ok(body) => ([("content-type", "application/sparql-results+json")], body)
                             .into_response(),
@@ -486,7 +539,7 @@ async fn views_export(
                         .into_response()
                 }
             };
-            match cfg.graph.select(&q).await {
+            match run_select(&cfg, &q).await {
                 Ok(rows) => {
                     let body = rows_to_csv(&rows);
                     ([("content-type", "text/csv; charset=utf-8")], body).into_response()
@@ -964,5 +1017,76 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
         assert_eq!(b["error"], "invalid_request");
         assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_runaway_query_hits_the_deadline_and_does_not_stall_the_server() {
+        let cfg = Arc::new(GraphConfig::mem().with_deadline(std::time::Duration::from_millis(50)));
+        let mut doc = String::new();
+        for i in 0..150 {
+            doc.push_str(&format!("<urn:s{i}> <urn:p> <urn:o{i}> .\n"));
+        }
+        let (s, b) = send(
+            app(cfg.clone()),
+            post_body("/graph/load?graph=urn:kr0ki:graph:big", "text/turtle", &doc),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let heavy = serde_json::json!({"query": "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <urn:kr0ki:graph:big> { ?a ?b ?c . ?d ?e ?f . ?g ?h ?i } }"}).to_string();
+        let started = std::time::Instant::now();
+        let (s, b) = send(
+            app(cfg.clone()),
+            post_body("/graph/select", "application/json", &heavy),
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+        assert_eq!(b["error"], "graph_unavailable");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        let (s, _) = send(
+            app(cfg),
+            Request::get("/graph/graphs").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn backend_errors_do_not_leak_the_backend_url() {
+        let cfg = Arc::new(GraphConfig::http("http://127.0.0.1:1").unwrap());
+        let (s, b) = send(
+            app(cfg),
+            Request::get("/graph/graphs").body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{b}");
+        assert_eq!(b["error"], "graph_unavailable");
+        let msg = b["message"].as_str().unwrap();
+        assert!(!msg.contains("127.0.0.1"), "{msg}");
+        assert_eq!(msg, "graph backend unavailable");
+    }
+
+    #[tokio::test]
+    async fn a_normal_query_still_works_through_the_deadline_path() {
+        let cfg = Arc::new(GraphConfig::mem());
+        let (s, _) = send(
+            app(cfg.clone()),
+            post_body(
+                "/graph/load?graph=urn:kr0ki:graph:t",
+                "text/turtle",
+                "<urn:a> <urn:p> <urn:b> .",
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let ask = serde_json::json!({"query": "ASK { GRAPH <urn:kr0ki:graph:t> { <urn:a> <urn:p> <urn:b> } }"}).to_string();
+        let (s, b) = send(app(cfg), post_body("/graph/ask", "application/json", &ask)).await;
+        assert_eq!(
+            (s, b["boolean"].clone()),
+            (StatusCode::OK, serde_json::json!(true))
+        );
     }
 }
