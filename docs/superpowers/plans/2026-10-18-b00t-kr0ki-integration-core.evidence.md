@@ -255,3 +255,30 @@ Adversarial review (fresh context):
 | other items | invalid / self-retracted | "threshold inconsistent" retracted in the same answer; edges to unknown nodes are ignored by design (matches the store) |
 
 Spec-mapper (strict format): F1-F4 mapped to quoted lines; F5 `NONE` (a negative requirement, confirmed by grep: 0).
+
+## T5: saved graph views
+
+Errand sequence: T5 errand with all test code supplied (exit 0, passed the gate first time) → review → fix (exit 0).
+
+| Gate (final) | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `graph/saved_view.rs` (new), `graph/mod.rs` (mod + re-exports) |
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| tests | `cargo test -p kr0ki-core --lib graph::saved_view` | `9 passed; 0 failed` (the 6 supplied + 3 added after review) |
+| all graph | `cargo test -p kr0ki-core --lib graph::` | `87 passed; 0 failed; 3 ignored` |
+| regression | `cargo test -p kr0ki-core --lib rdf_store` | `8 passed` |
+| clippy | `cargo clippy -p kr0ki-core --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| panics | non-test `unwrap()`/`expect(` | 0 |
+
+Adversarial review (fresh context):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| path traversal through `id` | invalid | `is_valid_view_id` rejects `.` and `/` before any path is built (`ids_are_validated_before_touching_disk`); the finding's own text concedes it is blocked |
+| a symlinked `<id>.json` is followed by `get`/`list` | valid (low) | fixed: `symlink_metadata` + regular-file check; test `symlinked_view_files_are_refused` uses a symlink to a *valid* view with a matching id in another directory, so the id-mismatch check cannot mask a missing guard |
+| temp file left behind when `write` fails (reader-found: only the `rename` failure path cleaned up) | valid (G3) | fixed; `a_failed_put_leaves_no_temp_file` covers the rename path (a directory named `x.json`), the write path is covered by inspection |
+| TOCTOU on `put`, "lost update" | invalid | last-writer-wins is the specified semantics; `concurrent_puts_never_leave_a_partial_file` pins no partial file and one resulting view |
+| `list` fails entirely on one corrupt file | invalid (by spec) | G4 specifies `Corrupt`; recorded as a design choice |
+| file locking, migration, trailing hyphen, unbounded `list` | invalid | atomic rename means readers never see partial files; trailing hyphen is in the specified pattern; each file is capped at 64 KiB |
+| Spec-mapper: only `<valid id>.json` considered by `list` | gap found | the quoted filter was `.json` suffix only; fixed and pinned by `list_only_considers_files_named_after_valid_ids` |
+| Spec-mapper "NOT REQUIRED: no `open()` method" | invalid | `open` exists (the interface required it); the list was largely boilerplate |
