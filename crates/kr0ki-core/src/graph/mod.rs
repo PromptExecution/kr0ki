@@ -1,6 +1,12 @@
+pub mod goal;
 pub mod mem;
+pub mod ontology;
 pub mod types;
+pub use goal::{GoalBuilder, Var};
 pub use mem::MemBackend;
+pub use ontology::{
+    alignment_turtle, b00t, declared_alignments, req, Aligned, Class, Property, B00T_NS,
+};
 pub use types::*;
 
 pub trait GraphBackend: Send + Sync {
