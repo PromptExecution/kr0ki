@@ -21,7 +21,8 @@
 - The Oxigraph container binds `127.0.0.1` only and is pinned by digest; kr0ki is its only client. Reader/writer separation is deferred.
 - Every implementation edit is made by NEO-CODER through pi. No fallback to any other model provider (grievance G-018). If `/health` is not 200 or `nvidia-smi -L` fails, stop and report.
 - At most **2** pi processes at once and **1** `cargo` at a time. NEO-CODER runs `-np 1`, so concurrent requests queue.
-- Errand prompts are about 3k tokens or less and carry every fact they need. Pi never runs `cargo` or `podman`; Claude runs all builds, tests and containers.
+- Errand prompts are about 3k tokens or less and carry every fact they need. Pi never runs `podman`. Pi may run `cargo check -p <crate>` and `cargo test -p <crate> <filter>` for compile feedback, but only with `CARGO_TARGET_DIR=/home/brianh/promptexecution/kr0ki/target` (one shared target directory, so cargo's own build lock keeps it to one build at a time). Claude runs every gate, every container and every live test independently. (Amended during T0: blind edits plus a Claude-only compile loop would multiply slow neo-coder rounds.)
+- Containers started on this node need `--memory` (and `--memory-swap`) or the `b00t-limits-hook` rejects them (verified in T0; this is also why `b00t-hive-inference-qwen36-35b-a3b-llamacpp.service` failed at boot).
 - Verification is never delegated. NEO-CODER findings are leads, triaged by Claude against the source.
 - Nothing is pushed or opened as a PR without the user's confirmation.
 
@@ -78,7 +79,7 @@ For each task:
 
 ### Task 1: Graph core types, `GraphBackend`, `MemBackend`
 
-**Files:** Create `crates/kr0ki-core/src/graph/{mod,types,mem}.rs`; Modify `crates/kr0ki-core/src/lib.rs` (`pub mod graph;`).
+**Files:** Create `crates/kr0ki-core/src/graph/{mod,types,mem}.rs`; Modify `crates/kr0ki-core/src/lib.rs` (`pub mod graph;`) and `crates/kr0ki-core/src/rdf_store.rs` (one `pub(crate) fn into_store(self) -> oxigraph::store::Store` accessor and nothing else, so `MemBackend::from_req_graph` can reuse `RdfStore::from_graph`).
 
 **Interfaces:**
 - Produces:

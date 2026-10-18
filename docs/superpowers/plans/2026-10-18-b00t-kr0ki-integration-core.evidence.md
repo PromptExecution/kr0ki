@@ -1,0 +1,73 @@
+# Evidence log: b00t ⇄ kr0ki integration core
+
+Plan: `2026-10-18-b00t-kr0ki-integration-core.md`. Host: `sm3llsl1k3s0ld3r` (4 cores, 31 GB, RTX 3090). Every entry names the command and the verbatim observation. Findings from NEO-CODER are leads; each is marked `valid | invalid | duplicate` after Claude checks it against the source.
+
+## T0: baseline (2026-10-18)
+
+| Check | Command | Observation |
+|---|---|---|
+| tests | `time cargo test -p kr0ki-core -p kr0ki-server` | exit 0; 638 `test … ok` lines; `kr0ki_core` unit tests `319 passed; 0 failed`; real 7m22.169s (user 4m23s) with neo-coder and an errand build contending for CPU |
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| clippy | `cargo clippy --workspace --all-targets -- -D warnings` | exit 0; `Finished dev profile … in 27.58s` (warm cache after the test build; only warning: `profiles for the non root package will be ignored`) |
+| delegate smoke | `scripts/delegate-qwen38.sh "Reply with the single word OK"` | output `OK`, exit 0, real 1m43.999s (build was running concurrently) |
+| neo-coder health | `curl http://127.0.0.1:8002/health` | `200` |
+| GPU | `nvidia-smi -L` | `GPU 0: NVIDIA GeForce RTX 3090` |
+
+### Oxigraph image pin
+
+- Registry tags (ghcr.io anonymous token): 47 semver tags, highest `0.5.11`. Platforms in the `latest` index: `linux/amd64`, `linux/arm64`.
+- `0.5.11` resolves to `sha256:7532c1f9aa5f28c0dc6a4243198f7f6144017fab7429bf6c164a89fec9411767` (`docker-content-digest` header).
+- Pulled by digest: `podman pull -q ghcr.io/oxigraph/oxigraph@sha256:7532c1f9…` → image id `e3483733db40…`.
+- `oxigraph --help` commands: `serve` (read-write), `serve-read-only`, `backup`, `load`, `dump`, `query`, `update`, `optimize`, `convert`.
+- `oxigraph serve --help` options seen: `-l/--location <DIR>` (persist; absent means in-memory), `-b/--bind <HOST:PORT>` (default `localhost:7878`), `--cors`, `--union-default-graph`, `--timeout-s <N>`.
+- HTTP endpoint names (`/query`, `/update`, `/store`) are **not** in the help text; they are verified live in T7.
+
+### Finding: container memory cap is mandatory on this node
+
+- `podman run --rm <image> --help` failed with `OCI runtime error: crun: error executing hook /usr/local/bin/b00t-limits-hook (exit code: 1)`.
+- `/usr/local/bin/b00t-limits-hook` rejects any container without a memory limit unless annotated `b00t.unlimited=ack` (shared-node protocol, written 2026-07-18).
+- The same command with `--memory 512m --memory-swap 512m` succeeded.
+- Consequence: `b00t-hive-inference-qwen36-35b-a3b-llamacpp.service` (no `--memory`) is rejected by this hook; that is the second failure recorded on 2026-10-17 22:16 after its first failure (`cannot re-exec process to join the existing user namespace`).
+
+### Plan amendments made during T0
+
+1. Pi may run `cargo check` / filtered `cargo test` on a shared `CARGO_TARGET_DIR` (cargo's own lock serializes builds); Claude still runs every gate independently.
+2. T1 also adds one `pub(crate) fn into_store(self)` accessor to `rdf_store.rs`.
+3. Containers need `--memory` / `--memory-swap` (T7).
+
+## Operational findings (neo-coder, 2026-10-18)
+
+- **Two concurrent pi sessions on a `-np 1` server thrash the prompt cache.** neo-coder log (`print_timing`, `slot release`) showed alternating tasks each re-processing 38-53k-token prompts (about 900 tokens/s, ~45 s per turn) while the T6 and T1 errands ran together; the T1 worktree had no file after 30+ minutes. The T1 errand was killed; errands now run **one at a time**. This is stricter than the plan's "max 2", chosen on evidence. GPU during the load: 217-219 W, 73-76 °C (under the 300 W cap).
+- Long pi sessions are exactly the long-context pattern that preceded the Xid 79 events (10-13, 10-17); no Xid or CUDA error has been logged since the cap (checked via `journalctl --user` for the unit).
+- `pi -p` prints nothing when `timeout` kills it, so a timed-out errand (exit 124) must be judged from the worktree state, not from its output.
+
+## T6: b00t discovery for pi errands
+
+Errand rounds: round 1 (1500 s, timeout) → fix1 (900 s, timeout) → fix2 (mechanical, exit 0) → review → fix3 (mechanical, exit 0).
+
+| Gate | Command | Observation |
+|---|---|---|
+| files | `git status --short` | `scripts/b00t-discover.sh`, `scripts/tests/b00t-discover.test.sh`, `scripts/delegate-qwen38.sh` only |
+| syntax | `bash -n` ×3 | ok |
+| tests | `bash scripts/tests/b00t-discover.test.sh` | `PASS=15 FAIL=0` |
+| live hive-status | `scripts/b00t-discover.sh hive-status` | exit 0, prints `HIVE STATUS RAM … CPU 4c` |
+| live capabilities | `scripts/b00t-discover.sh capabilities` | exit 0 |
+| live whoami | `scripts/b00t-discover.sh whoami` | exit 1 from a worktree: `Error: AGENT.md not found in …/_b00t_`; exit 0 from `~/promptexecution` (`Role: worker`). **b00t's `whoami` resolves `_b00t_/AGENT.md` from the current directory**; the plan's "whoami exits 0" acceptance was environment-dependent, replaced by the two rows above. Grievance candidate. |
+| disallowed verb | `scripts/b00t-discover.sh task add x` | exit 2 |
+| dry run | `DELEGATE_DRY_RUN=1 scripts/delegate-qwen38.sh --hive hive-status "Summarise RAM."` | context block with real `$ b00t hive status` output, then the prompt |
+
+Defects found in rounds 1-2 by the gate (Claude): `$TMPDIR` unbound under `set -u`; test-only `STUB_*` variables in the production script; a shell syntax error in test 6; assignments that did not reach the command in tests 4 and 5; prompt assembly in the delegate script concatenated without newlines and overwrote the user prompt.
+
+Adversarial review (fresh context, no tools, one request each, 34 s for the Challenger):
+
+| # | Challenger finding | Triage | Evidence |
+|---|---|---|---|
+| 1 | b00t stderr lost, caller assumes success | invalid | stderr is inherited; `set -e` propagates; live `whoami` printed the error and exited 1 |
+| 2, 6 | `wc -l` miscount / off by one | invalid | measured n=1→1, 200→200, 201→201, no trailing newline→1 |
+| 3 | PATH is an attack surface | invalid | acceptance A2 requires `PATH="$PATH"`; exploiting it already needs code execution as the user |
+| 4 | same-second pointer filename collision | valid (low) | fixed: `-$$` suffix + new test |
+| 5 | quoted args with spaces are split | valid (low) | accepted limitation (spec says word-split); documented in the usage comment |
+| 7 | `/tmp` fallback symlink race | valid (low) | fixed: mode 700, `umask 077`, refuse symlinked dir + new test |
+| 8 | stale test state | invalid | `cleanup_stub` runs before each test |
+
+Spec-mapper: every acceptance item A1-A5 mapped to diff lines; none NONE. Unrequested behaviour noted: the `hive-status`→`hive status` display rewrite (intended, keeps the shown command real).
