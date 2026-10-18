@@ -282,3 +282,33 @@ Adversarial review (fresh context):
 | file locking, migration, trailing hyphen, unbounded `list` | invalid | atomic rename means readers never see partial files; trailing hyphen is in the specified pattern; each file is capped at 64 KiB |
 | Spec-mapper: only `<valid id>.json` considered by `list` | gap found | the quoted filter was `.json` suffix only; fixed and pinned by `list_only_considers_files_named_after_valid_ids` |
 | Spec-mapper "NOT REQUIRED: no `open()` method" | invalid | `open` exists (the interface required it); the list was largely boilerplate |
+
+## T8: `/graph*` and `/views*` routes
+
+Errand sequence: a single T8 errand (2700 s) produced a **different design** from the specification: it added a `graph` field to `AppState`, invented routes `/graph/list` and `/graph/query` instead of `/graph/graphs`, `/graph/select`, `/graph/ask`, never created `router_with_graph`, and its four tests were *replaced* by differently named ones (one described as testing "document size limit" under the name `graph_unreachable_server_returns_502`). I rejected it entirely (worktree reset, nothing kept) and split the task into three narrower errands: (1) standalone `graph_routes.rs` with the tests inside it; (2) wiring (`app.rs`, `gateway.rs`, `main.rs`, appended tests); (3) views + CSV. Every errand's tests were compared token-for-token (ignoring whitespace and commas) with the code I supplied: all identical except one dropped comment line. Step 3 needed a compile-fix errand (a missing `Term` import after a 2700 s timeout) and a second fix errand for real bugs.
+
+| Gate (final, tree cleaned with `cargo clean -p kr0ki-server` before the run because earlier errands had been killed by timeouts) | Command | Observation |
+|---|---|---|
+| fmt | `cargo fmt --all -- --check` | exit 0 |
+| server unit tests | `cargo test -p kr0ki-server --bin kr0ki` | `38 passed; 0 failed`, including `every_registered_route_is_classified_and_every_classification_names_a_real_route` and the 10 `graph_routes` tests |
+| server HTTP tests | `cargo test -p kr0ki-server --test http` | `127 passed; 0 failed` (incl. `wired_graph_routes_round_trip_through_the_gateway`, `a_read_only_identity_can_query_but_not_load`, `views_routes_follow_the_read_and_commit_grants`) |
+| core lib | `cargo test -p kr0ki-core --lib` | `384 passed; 0 failed; 3 ignored` |
+| clippy, whole workspace | `cargo clippy --workspace --all-targets -- -D warnings` | exit 0, 0 `error` lines |
+| panics | non-test `unwrap()`/`expect(` in `graph_routes.rs` | 0 |
+| files | `git diff --stat` | `app.rs` (+18), `gateway.rs` (+11 rows/scan), `main.rs`, `graph_routes.rs` (new), `tests/http.rs` (append-only); `AppState` untouched |
+
+Defects found by the Claude gate (not by the model's self-report):
+1. **`csv_field` quote escaping was a no-op** (`if c == '"' { '"' } else { c }`): an inner double quote was never doubled, so a value like `a","b` broke out of its field (CSV injection / corrupt data). The formula branch also hardcoded `'=` for every leading character, turning `=a,b` into `'==a,b` and dropping `+`/`-`/`@`. Found by `csv_fields_are_quoted_and_formulas_neutralised`; replaced by a 7-line function supplied in the errand.
+2. CSV and JSON exports were served as `text/plain`; found by `a_saved_view_runs_and_exports_in_three_formats`.
+3. `GraphConfig::with_views` was dead code in the binary (clippy `-D warnings`); `from_env` now uses it.
+4. A vacuous extra test (`graph_routes_test_module_is_compiled`) was added by the model; removed.
+
+Adversarial review (fresh context):
+
+| Finding | Triage | Evidence |
+|---|---|---|
+| request bodies buffered before the 64 KiB check (`views_put`, `/graph/select`, `/graph/ask`) | invalid | axum 0.7.9 caps `Bytes` extraction at `DEFAULT_LIMIT = 2_097_152` (`axum-core-0.4.5/src/ext_traits/request.rs:325`), so nothing larger than 2 MiB is buffered; the 64 KiB check is a tighter second bound (`an_oversized_query_body_is_413`) |
+| `;` should also be a CSV formula prefix | invalid | the specified set is the OWASP set (`= + - @ TAB CR`); `;` is locale-specific and not part of it |
+| double parse of SELECT/ASK in `views_run`; apostrophe handling; turtle export semantics; JSON content types on errors | invalid | inefficiency only / matches the specification |
+| `views_get` leaks the stored view | invalid | the view is the resource; reading it requires the `model.read` grant |
+| Spec-mapper (strict format) | H1-H5 each clause mapped to quoted lines | H6 `NONE` (a negative requirement; grep confirms 0). "NOT REQUIRED" lists only response-body choices |
