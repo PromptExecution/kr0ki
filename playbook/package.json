@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@ag-ui/client": "^0.0.59",
-    "@assistant-ui/vue": "file:../vendor/assistant-ui/packages/vue",
+    "@assistant-ui/vue": "^0.0.9",
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-yaml": "^6.1.3",

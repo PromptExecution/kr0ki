@@ -14,8 +14,7 @@ is a CDN-cached artifact.
 ## 0. Quick start (copy-paste)
 
 ```bash
-just build-assistant-ui-vue  # build vendored @assistant-ui/vue from the submodule
-just test          # unit + in-process HTTP (all pass, builds assistant-ui first)
+just test          # unit + in-process HTTP (all pass)
 just check         # fmt + clippy gate
 just run           # binds 0.0.0.0:8787, logs hostname + docs URL
 # visit http://<hostname>:8787/docs  ← live docgen from kr0ki's own source
@@ -178,12 +177,15 @@ different cache keys (already implemented — `cache_key()` hashes `(format, out
 fails with handshake errors, it's an external MCP transport issue — not a kr0ki bug.
 Use direct HTTP or `b00t-cli` instead.
 
-🤓 **@assistant-ui/vue is a preview (not on npm).** The package is vendored as a
-git submodule at `vendor/assistant-ui/` (branch `b00t-vue-package`). It must be built
-before playbook tests can run: `just build-assistant-ui-vue` (or it runs as part of
-`just test` / `just build`). The built `dist/` is not committed — it lives in the
-submodule's `.gitignore`. If `just test` fails on playbook import, run
-`just build-assistant-ui-vue` then `pnpm --dir playbook install`.
+🤓 **@assistant-ui/vue comes from npm now (`^0.0.9`), not from a submodule.** The
+`elasticdotventures/assistant-ui` fork submodule was dropped 2026-12-22 (G-049): the
+fork's upstream PR landed and the package was published to npm with the full contract
+surface (`AuiProvider`, `AuiConfig`, `useAui`, `useAuiState`, `useAuiEvent`), so
+playbook depends on the registry package directly — no vendored build step, no
+`just build-assistant-ui-vue`. The contract test
+(`src/components/__tests__/assistant-ui-vendor.test.js`) is unchanged and now runs in
+CI. Historical references to the submodule in `docs/` plans/ADRs and `.b00t/` task
+notes are records of that era and stay as-is.
 
 🤓 **The OMG pilot server is strictly typed (found live, 2026-10-02).** It answers HTTP 500 to an unknown
 `@type` and *silently drops unknown fields*. Consequences already handled: sync markers go in both `identifier`
