@@ -195,6 +195,10 @@ impl RdfStore {
         self.len() == 0
     }
 
+    pub(crate) fn into_store(self) -> oxigraph::store::Store {
+        self.store
+    }
+
     /// Run a SELECT or ASK. Updates cannot be expressed through `parse_query`, so this is read-only by construction;
     /// CONSTRUCT/DESCRIBE are refused to keep the response shape simple.
     pub fn query(&self, sparql: &str) -> Result<Value, RdfError> {
