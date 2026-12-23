@@ -65,13 +65,12 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements.txt
           .venv/bin/python3 -m unittest discover -p 'test_*.py' -v
-      # `pnpm run build` is deliberately not run here: it would need the
-      # vendored @assistant-ui/vue package's dist/ built, which requires
-      # installing the entire elasticdotventures/assistant-ui monorepo
-      # (2,347 packages, ~2GB) for one small package -- not yet worth the
-      # CI cost (PR #37 review). The one test file that needs that dist/
-      # is excluded here via playbook/vite.config.js's CI-conditional
-      # exclude; it still runs for local developers who've built it.
+      # `pnpm run build` (vite build) is deliberately not run here: CI's job
+      # is the test suite, and the production bundle is built at release time.
+      # The @assistant-ui/vue contract test now runs in CI too -- the dependency
+      # comes from npm (`^0.0.9`) since the elasticdotventures/assistant-ui
+      # submodule was dropped 2026-12-22 (G-049), so no vendored dist build is
+      # needed and the former CI-conditional test exclusion is gone.
       - name: playbook (Vue) tests
         run: |
           pnpm --dir playbook install --frozen-lockfile

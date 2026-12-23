@@ -12,8 +12,8 @@ importers:
         specifier: ^0.0.59
         version: 0.0.59
       '@assistant-ui/vue':
-        specifier: file:../vendor/assistant-ui/packages/vue
-        version: file:../vendor/assistant-ui/packages/vue(react@19.3.0)(vue@3.5.43)
+        specifier: ^0.0.9
+        version: 0.0.9(@types/react@19.3.4)(react@19.3.0)(vue@3.5.43)
       '@codemirror/commands':
         specifier: ^6.11.1
         version: 6.11.1
@@ -127,26 +127,11 @@ packages:
   '@asamuzakjp/nwsapi@2.3.9':
     resolution: {integrity: sha512-n8GuYSrI9bF7FFZ/SjhwevlHc8xaVlb/7HmHelnc/PZXBD2ZR49NnN9sMMuDdEGPeeRQ5d0hqlSlEpgCX3Wl0Q==}
 
-  '@assistant-ui/core@0.3.20':
-    resolution: {integrity: sha512-gSY7kI5crnbaXFaF2tObBVekXvQCpBz0D8CqzEkDJrKOwe57gn2K52qBr2hL0o36Ssyg0DmiEAi0LjPG5ZSGqQ==}
+  '@assistant-ui/core@0.3.44':
+    resolution: {integrity: sha512-hYbMhCFTZ89n5PZA85rnKW4wcyebHCKk/YErEI1zVNKCtssiv4BGXeGeqGgJ1qLPNK2Uqd1GNSv22fFDRCvH6A==}
     peerDependencies:
-      '@assistant-ui/store': ^0.3.14
-      '@assistant-ui/tap': ^0.9.18
-      '@types/react': '*'
-      assistant-cloud: ^0.2.1
-      react: ^18 || ^19
-    peerDependenciesMeta:
-      '@types/react':
-        optional: true
-      assistant-cloud:
-        optional: true
-      react:
-        optional: true
-
-  '@assistant-ui/store@0.3.14':
-    resolution: {integrity: sha512-GqHYBD4TfSBTynyBYs2DDnyskfTVNtKHNaXws6dG5//18fb5PJyTYhXjkOSvDqF+dKX5rlOk9Bbd7G0CfJ+xkQ==}
-    peerDependencies:
-      '@assistant-ui/tap': ^0.9.18
+      '@assistant-ui/store': ^0.3.26
+      '@assistant-ui/tap': ^0.9.29
       '@types/react': '*'
       react: ^18 || ^19
     peerDependenciesMeta:
@@ -155,8 +140,20 @@ packages:
       react:
         optional: true
 
-  '@assistant-ui/tap@0.9.18':
-    resolution: {integrity: sha512-JowBf+JbzQRarun3DWy/4H6XZ7v/1fJ154By00Kn7b30thmlA/bh2lOPa9hPPeYaMcsTiYYYu6yWEM+AFMvdIw==}
+  '@assistant-ui/store@0.3.26':
+    resolution: {integrity: sha512-4wkdkBcHzkdxL8cltYTvqMrxSTRS9ZhU+pdfGdBYxSEfveydW+rzABw+TQLqJdTXphQpBszl7+8qSynPj948Ag==}
+    peerDependencies:
+      '@assistant-ui/tap': ^0.9.28
+      '@types/react': '*'
+      react: ^18 || ^19
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+      react:
+        optional: true
+
+  '@assistant-ui/tap@0.9.29':
+    resolution: {integrity: sha512-xmDNdFqYgb1AfdFw2gzIEnj24jXZNwqPoWqnj8Ubf8qLd0cJTlQdYAQaKjftn8503WjfuRoULDMSq9XWKNIiag==}
     peerDependencies:
       '@types/react': '*'
       react: ^18 || ^19
@@ -166,9 +163,10 @@ packages:
       react:
         optional: true
 
-  '@assistant-ui/vue@file:../vendor/assistant-ui/packages/vue':
-    resolution: {directory: ../vendor/assistant-ui/packages/vue, type: directory}
+  '@assistant-ui/vue@0.0.9':
+    resolution: {integrity: sha512-WXb3QUB0+b9DlhQyQcOHXbDHdXTvFnDbi+JCIW6grG5rMis/JFZfRMbE9+sVpTU2E3dTZaN8x43CREzBivFH0Q==}
     peerDependencies:
+      '@types/react': '*'
       vue: ^3.5.0
 
   '@babel/helper-string-parser@7.29.7':
@@ -721,6 +719,9 @@ packages:
   '@types/node@26.6.2':
     resolution: {integrity: sha512-X1P21scMv4zGKLYqjdGjaKa7COa0RKVYYZZN/NfvLQ1JegxFhdhpZG/Lyn8AXx6CDUavKAd11v6BvfpkDByK8g==}
 
+  '@types/react@19.3.4':
+    resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
+
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
@@ -756,6 +757,7 @@ packages:
 
   '@vue-flow/core@1.48.2':
     resolution: {integrity: sha512-raxhgKWE+G/mcEvXJjGFUDYW9rAI3GOtiHR3ZkNpwBWuIaCC1EYiBmKGwJOoNzVFgwO7COgErnK7i08i287AFA==}
+    deprecated: This package moved to a new home. Please use @xyflow/vue from now on https://vueflow.dev/learn/troubleshooting/migrate-to-v2
     peerDependencies:
       vue: ^3.3.0
 
@@ -823,12 +825,32 @@ packages:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
 
-  assistant-stream@0.3.44:
-    resolution: {integrity: sha512-418FRutG6g6WUd8EckGG+ZVOn/rmgop36oyzAMk1bRqktZOlY2RdtBl0yoUpDM/IDPWVNe7baYtSKN3UvjQzoA==}
+  assistant-cloud@0.3.3:
+    resolution: {integrity: sha512-JW2tCNHYSR5YuVtbsM1uuwwzFJmMvPV5Iqxtl9WlyqmrsjR1g4bKci8xAj6kjebMySVuB8ymmxWV1KlzcXpcmw==}
     peerDependencies:
+      '@opentelemetry/api': ^1.9.0
+      '@opentelemetry/exporter-trace-otlp-http': '>=0.200.0'
+      '@opentelemetry/sdk-trace-base': ^2.1.0
+      ai: ^6.0.0 || ^7.0.0
+    peerDependenciesMeta:
+      '@opentelemetry/api':
+        optional: true
+      '@opentelemetry/exporter-trace-otlp-http':
+        optional: true
+      '@opentelemetry/sdk-trace-base':
+        optional: true
+      ai:
+        optional: true
+
+  assistant-stream@0.3.64:
+    resolution: {integrity: sha512-+EItNl7vlaYpmI4/MeEwJsRcEOFWPKjC2X7jN9D7ZfpAFgcPuhkGxJO2u/u5LvxjHMBrA/VONYmqMWygLRvMxQ==}
+    peerDependencies:
+      ai: ^6.0.0 || ^7.0.0
       ioredis: ^5.10.1 || ^6.0.0
       redis: ^5.12.1
     peerDependenciesMeta:
+      ai:
+        optional: true
       ioredis:
         optional: true
       redis:
@@ -1093,6 +1115,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   globby@14.1.0:
     resolution: {integrity: sha512-0Ia46fDOaT7k4og1PDW4YbodWWr3scS2vAr2lTbsplOt2WkKp0vQbkI9wKis/T5LV/dqPjO3bpS/z6GTJB82LA==}
@@ -1298,8 +1321,8 @@ packages:
     engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
     hasBin: true
 
-  nanoid@6.0.1:
-    resolution: {integrity: sha512-3wVS3i51pE2pi1k5FFL/95BGfVS0kSsvDVuGXHOtxox/TywUmtgq+3qiTOTbs9J7KfHaXPiN171k/A6dBnaXFw==}
+  nanoid@6.0.2:
+    resolution: {integrity: sha512-hIvVOb9Qr1p/9CNNLOe0OlWvgx/ziTsVwKN/GDSsuArN2K0wDiafP3s0SWmsm7o2BdnyS8Z9Z64NFBUbn6ziBg==}
     engines: {node: ^22 || ^24 || >=26}
     hasBin: true
 
@@ -1427,8 +1450,8 @@ packages:
     resolution: {integrity: sha512-vfD3pmTzGpufjScBh50YHKzEu2lxBWhVEHsNGoEXmCmn2hKGfeNLYMzCJpe8cD7gqX7TJluOVpBkAequ6dgMmA==}
     engines: {node: '>=4'}
 
-  secure-json-parse@4.1.0:
-    resolution: {integrity: sha512-l4KnYfEyqYJxDwlNVyRfO2E4NTHfMKAWdUuA8J0yve2Dz/E/PdBepY03RvyJpssIpRFwJoCD55wA+mEDs6ByWA==}
+  secure-json-parse@4.1.1:
+    resolution: {integrity: sha512-lnd81MQEZKjhW/Gd2TQqdd4XP6QYNdDW/EP+I7nTrFHP9y2LmaGPIHk9xsnzcOiEr1c39c/e84xFgGviQKBTRw==}
 
   semver@7.8.5:
     resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
@@ -1826,37 +1849,48 @@ snapshots:
 
   '@asamuzakjp/nwsapi@2.3.9': {}
 
-  '@assistant-ui/core@0.3.20(@assistant-ui/store@0.3.14(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0))(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0)':
+  '@assistant-ui/core@0.3.44(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0)':
     dependencies:
-      '@assistant-ui/store': 0.3.14(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0)
-      '@assistant-ui/tap': 0.9.18(react@19.3.0)
-      assistant-stream: 0.3.44
-      nanoid: 6.0.1
+      '@assistant-ui/store': 0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0)
+      '@assistant-ui/tap': 0.9.29(@types/react@19.3.4)(react@19.3.0)
+      assistant-cloud: 0.3.3
+      assistant-stream: 0.3.64
+      nanoid: 6.0.2
     optionalDependencies:
+      '@types/react': 19.3.4
       react: 19.3.0
     transitivePeerDependencies:
+      - '@opentelemetry/api'
+      - '@opentelemetry/exporter-trace-otlp-http'
+      - '@opentelemetry/sdk-trace-base'
+      - ai
       - ioredis
       - redis
 
-  '@assistant-ui/store@0.3.14(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0)':
+  '@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0)':
     dependencies:
-      '@assistant-ui/tap': 0.9.18(react@19.3.0)
+      '@assistant-ui/tap': 0.9.29(@types/react@19.3.4)(react@19.3.0)
     optionalDependencies:
+      '@types/react': 19.3.4
       react: 19.3.0
 
-  '@assistant-ui/tap@0.9.18(react@19.3.0)':
+  '@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0)':
     optionalDependencies:
+      '@types/react': 19.3.4
       react: 19.3.0
 
-  '@assistant-ui/vue@file:../vendor/assistant-ui/packages/vue(react@19.3.0)(vue@3.5.43)':
+  '@assistant-ui/vue@0.0.9(@types/react@19.3.4)(react@19.3.0)(vue@3.5.43)':
     dependencies:
-      '@assistant-ui/core': 0.3.20(@assistant-ui/store@0.3.14(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0))(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0)
-      '@assistant-ui/store': 0.3.14(@assistant-ui/tap@0.9.18(react@19.3.0))(react@19.3.0)
-      '@assistant-ui/tap': 0.9.18(react@19.3.0)
+      '@assistant-ui/core': 0.3.44(@assistant-ui/store@0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0))(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0)
+      '@assistant-ui/store': 0.3.26(@assistant-ui/tap@0.9.29(@types/react@19.3.4)(react@19.3.0))(@types/react@19.3.4)(react@19.3.0)
+      '@assistant-ui/tap': 0.9.29(@types/react@19.3.4)(react@19.3.0)
+      '@types/react': 19.3.4
       vue: 3.5.43
     transitivePeerDependencies:
-      - '@types/react'
-      - assistant-cloud
+      - '@opentelemetry/api'
+      - '@opentelemetry/exporter-trace-otlp-http'
+      - '@opentelemetry/sdk-trace-base'
+      - ai
       - ioredis
       - react
       - redis
@@ -2331,6 +2365,10 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
+  '@types/react@19.3.4':
+    dependencies:
+      csstype: 3.2.3
+
   '@types/unist@3.0.3': {}
 
   '@types/uuid@10.0.0': {}
@@ -2461,12 +2499,19 @@ snapshots:
 
   assertion-error@2.0.1: {}
 
-  assistant-stream@0.3.44:
+  assistant-cloud@0.3.3:
+    dependencies:
+      assistant-stream: 0.3.64
+    transitivePeerDependencies:
+      - ioredis
+      - redis
+
+  assistant-stream@0.3.64:
     dependencies:
       '@standard-schema/spec': 1.1.0
       '@types/json-schema': 7.0.15
-      nanoid: 6.0.1
-      secure-json-parse: 4.1.0
+      nanoid: 6.0.2
+      secure-json-parse: 4.1.1
 
   balanced-match@4.0.4: {}
 
@@ -3034,7 +3079,7 @@ snapshots:
 
   nanoid@3.3.19: {}
 
-  nanoid@6.0.1: {}
+  nanoid@6.0.2: {}
 
   nopt@10.0.1:
     dependencies:
@@ -3166,7 +3211,7 @@ snapshots:
       extend-shallow: 2.0.1
       kind-of: 6.0.3
 
-  secure-json-parse@4.1.0: {}
+  secure-json-parse@4.1.1: {}
 
   semver@7.8.5: {}
 
