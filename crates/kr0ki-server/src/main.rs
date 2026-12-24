@@ -42,7 +42,7 @@ use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
 
 use crate::app::assurance::{AssuranceRuntime, ChangeApi};
 use crate::app::gateway::{AuthMode, Gateway};
-use crate::app::{router_with_gateway, AppState};
+use crate::app::{router_with_graph, AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -251,8 +251,19 @@ async fn main() -> anyhow::Result<()> {
         local_addr.port()
     );
 
-    axum::serve(listener, router_with_gateway(state, gateway, contract))
-        .await
-        .context("server error")?;
+    axum::serve(
+        listener,
+        router_with_graph(
+            state,
+            gateway,
+            contract,
+            Arc::new(
+                crate::app::graph_routes::GraphConfig::from_env()
+                    .map_err(|e| anyhow::anyhow!("KR0KI_GRAPH_URL: {e}"))?,
+            ),
+        ),
+    )
+    .await
+    .context("server error")?;
     Ok(())
 }

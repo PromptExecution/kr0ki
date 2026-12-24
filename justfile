@@ -7,21 +7,15 @@ set dotenv-load := true
 default:
     @just --list
 
-# Build everything (Rust workspace + vendored @assistant-ui/vue).
+# Build everything (Rust workspace).
 build:
     cargo build --workspace
-    just build-assistant-ui-vue
-
-# Build the vendored @assistant-ui/vue package from the assistant-ui submodule.
-build-assistant-ui-vue:
-    cd vendor/assistant-ui && pnpm install --frozen-lockfile && pnpm --filter @assistant-ui/vue build
 
 # Full test suite (unit + in-process HTTP). Live render tests stay ignored.
 test:
     cargo test --workspace
     cd containers/kr0ki-mcp && python3 test_bridge.py && python3 test_http_worker.py
     cd containers/kr0ki-storyb00k-agent && python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt && .venv/bin/python3 -m unittest discover -p 'test_*.py'
-    just build-assistant-ui-vue
     pnpm --dir playbook install --frozen-lockfile
     pnpm --dir playbook test
     just test-lsp-bridge
@@ -546,6 +540,14 @@ sysml-api-up:
     scripts/sysml-api-up.sh
 sysml-api-down:
     -podman rm -f kr0ki-sysml-api-app kr0ki-sysml-pg
+
+# Oxigraph triple store lifecycle (loopback :7878). Image pinned by digest.
+oxigraph-up:
+    scripts/oxigraph-up.sh up
+oxigraph-down:
+    scripts/oxigraph-up.sh down
+oxigraph-status:
+    scripts/oxigraph-up.sh status
 
 # Live write-path tests against the OMG pilot server (`just sysml-api-up` first). Creates a throwaway project.
 test-live-sysml:

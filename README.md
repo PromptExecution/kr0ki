@@ -66,7 +66,6 @@ Vendored/depended-on components keep their own licenses:
 | Component | License | Notes |
 |---|---|---|
 | [`vendor/kroki-mcp`](vendor/kroki-mcp) | MIT | b00tyverse fork of `utain/kroki-mcp`; the kr0ki-mcp sidecar's KubeDiagrams listener |
-| [`vendor/assistant-ui`](vendor/assistant-ui) | MIT | fork tracking our upstream PR; `@assistant-ui/vue` source for the playb00k |
 | [`vendor/kubediagrams`](vendor/kubediagrams) | Apache-2.0 | oracle + prior art for the k8s recognizer |
 | `ufo-types` (crates.io/git dep) | MIT | the UFO semantic-graph vocabulary |
 | Kroki (upstream project) | MIT-ish per-component | consumed as a container; kr0ki ships its own pinned `kroki-compat` image |

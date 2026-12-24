@@ -1431,6 +1431,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "spargebra",
  "syn 2.0.119",
  "sysml-v2-parser",
  "thiserror 2.0.20",
