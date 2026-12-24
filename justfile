@@ -120,6 +120,7 @@ _dev-kroki-arch-check:
     set -euo pipefail
     arch="$(uname -m)"
     case "$arch" in x86_64|amd64) exit 0 ;; esac
+    [ "$(uname -s)" = Linux ] || exit 0  # podman machine (macOS) emulates x86_64 itself
     [ -e /proc/sys/fs/binfmt_misc/qemu-x86_64 ] && exit 0
     echo "dev-kroki-up builds the amd64-only kroki-compat image; this host is $arch with no x86_64 emulation. Run Kroki on an x86_64 host and point your client at it (see kr0ki#150)." >&2
     exit 1
