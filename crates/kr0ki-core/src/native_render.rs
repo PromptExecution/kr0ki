@@ -14,6 +14,7 @@
 //! - cleared environment (so no `PATH`: `d2` cannot find `d2plugin-*` programs to run) and a
 //!   fresh empty working directory;
 //! - a time limit that kills the child, a cap on output size, a cap on concurrent children;
+//! - on Linux, a cap on the child's memory, set before it gets the source;
 //! - **d2 >= 0.10**: `--allow-local-files=false` makes d2 itself deny imports and local icons;
 //! - **older d2** has no such switch. An empty working directory does not help: `@../x`,
 //!   `@/abs/x` and `icon: /etc/passwd` are all read, the last one even with `--bundle=false`.
@@ -52,6 +53,10 @@ const STDERR_CAP: u64 = 2000;
 pub struct Limits {
     pub timeout: Duration,
     pub output_bytes: u64,
+    /// Linux only: `RLIMIT_DATA`, the private writable memory of the process. Not `RLIMIT_AS`:
+    /// d2 is a Go program, which reserves 1.3 GB of addresses to use 40 MB, so a limit it can
+    /// live with is above what the container has.
+    pub memory_bytes: u64,
 }
 
 impl Default for Limits {
@@ -60,6 +65,10 @@ impl Default for Limits {
             // Below the 30 s the HTTP backend allows Kroki.
             timeout: Duration::from_secs(20),
             output_bytes: 16 * 1024 * 1024,
+            // d2 with 900 nodes takes 111 MiB, with 1.5 MB of Markdown 138; dot with 200 nodes
+            // takes 18, and with 3000 it reaches the time limit at 116. Together with
+            // `flatten::MAX_RASTER_BYTES` this has to fit in the container.
+            memory_bytes: 160 * 1024 * 1024,
         }
     }
 }
@@ -126,9 +135,13 @@ impl NativeRenderer {
             );
         }
         args.extend(["-", "-"]);
-        Self::new(DiagramFormat::D2, program, &version, args, vec![], confined)
-            .checked("a -> b")
-            .await
+        let mut d2 = Self::new(DiagramFormat::D2, program, &version, args, vec![], confined);
+        if !confined {
+            // Its layout runs in a JavaScript engine: 256 MiB for 900 nodes. Not what the
+            // container ships, so the default's arithmetic does not apply.
+            d2.limits.memory_bytes = 512 * 1024 * 1024;
+        }
+        d2.checked("a -> b").await
     }
 
     async fn dot(program: PathBuf) -> Result<Self, String> {
@@ -196,6 +209,13 @@ impl NativeRenderer {
                     self.limits.output_bytes
                 )),
             })?;
+        let starved = ["out of memory", "cannot allocate memory"];
+        if !done.status.success() && starved.iter().any(|s| done.stderr.contains(s)) {
+            return Err(bad_source(format!(
+                "{slug} needed more than {} bytes of memory; make the diagram smaller",
+                self.limits.memory_bytes
+            )));
+        }
         match done.status.code() {
             Some(0) if !done.stdout.is_empty() => {}
             Some(0) => return Err(bad_source(format!("{slug} drew nothing: {}", done.stderr))),
@@ -427,6 +447,10 @@ async fn run(
         .kill_on_drop(true)
         .spawn()
         .map_err(RunError::Io)?;
+    // From here, not in the child before it starts the program: that takes unsafe code. The
+    // child cannot use the head start, it has not been given the source yet.
+    #[cfg(target_os = "linux")]
+    limit_memory(&child, limits.memory_bytes).map_err(RunError::Io)?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
@@ -473,6 +497,23 @@ async fn run(
     tokio::time::timeout(limits.timeout, work)
         .await
         .unwrap_or(Err(RunError::Timeout))
+}
+
+#[cfg(target_os = "linux")]
+fn limit_memory(child: &tokio::process::Child, bytes: u64) -> std::io::Result<()> {
+    use rustix::process::{prlimit, Pid, Resource, Rlimit};
+
+    // `prlimit` takes no pid to mean this process, the server: never pass it on.
+    let pid = child.id().and_then(|id| Pid::from_raw(id.try_into().ok()?));
+    let Some(pid) = pid else {
+        return Err(std::io::Error::other("the child has no process id"));
+    };
+    let limit = Rlimit {
+        current: Some(bytes),
+        maximum: Some(bytes),
+    };
+    prlimit(Some(pid), Resource::Data, limit)?;
+    Ok(())
 }
 
 /// A new empty directory, removed on drop.
@@ -581,6 +622,32 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("child {} is still running", pid.trim());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_child_has_a_memory_limit_before_it_sees_the_source() {
+        let out = sh("read f; exec /bin/grep 'Max data size' /proc/self/limits")
+            .render("go\n")
+            .await
+            .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let bytes = (160 * 1024 * 1024).to_string();
+        // Soft and hard: the child cannot raise it again.
+        assert_eq!(out.matches(&bytes).count(), 2, "{out}");
+    }
+
+    #[tokio::test]
+    async fn running_out_of_memory_is_the_diagrams_fault() {
+        // dot says so and dies of a signal, d2 (a Go program) prints its stacks and exits.
+        for script in [
+            "echo 'out of memory' >&2; kill -SEGV $$",
+            "echo 'fatal error: runtime: out of memory' >&2; exit 2",
+            "echo 'fatal error: runtime: cannot allocate memory' >&2; exit 2",
+        ] {
+            let err = body(sh(script).render("").await.unwrap_err());
+            assert!(err.contains("make the diagram smaller"), "{err}");
+        }
     }
 
     #[tokio::test]
