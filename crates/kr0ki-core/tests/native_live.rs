@@ -114,6 +114,10 @@ async fn d2_and_graphviz_render_to_svg_and_png_with_no_kroki() {
             DiagramFormat::D2,
             include_str!("../../../templates/kr0ki-render-flow.d2"),
         ),
+        (
+            DiagramFormat::D2,
+            include_str!("../../../templates/b00t-stack-orchestration.d2"),
+        ),
         (DiagramFormat::GraphViz, "digraph { a -> b [label=\"é\"] }"),
     ] {
         let svg = svc.render(format, OutputKind::Svg, source).await.unwrap();
