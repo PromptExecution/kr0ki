@@ -6,6 +6,7 @@
 //! walks the tree the way `resvg::render` does and adds up the buffers that exist together, and
 //! the time for every pixel drawn. `f64` so that no size, however silly, can overflow.
 
+use usvg::tiny_skia_path::{Path, PathSegment, Point};
 use usvg::{
     filter::Kind, ClipPath, Group, ImageKind, Mask, Node, Opacity, Paint, Pattern, Rect, Transform,
 };
@@ -19,8 +20,13 @@ const DECODED_IMAGE: f64 = 2.5;
 /// `resvg` clips a layer to the picture plus two pictures' worth on every side.
 const LAYER_LIMIT: f64 = 25.0;
 
-/// Nanoseconds per pixel, measured on one core of a cloud machine and rounded up. Only an order of magnitude.
+/// Nanoseconds, measured on one core of a cloud machine and rounded up. Only an order of magnitude.
+/// Per pixel, if not said otherwise.
 mod ns {
+    /// Per element, however small.
+    pub const NODE: f64 = 5_000.0;
+    /// Per pixel of the length of an outline.
+    pub const OUTLINE: f64 = 100.0;
     /// An opaque colour.
     pub const PLAIN: f64 = 0.25;
     pub const TRANSLUCENT: f64 = 3.0;
@@ -35,52 +41,31 @@ mod ns {
 }
 
 /// What a drawing takes.
-#[derive(Clone, Copy, Default)]
 pub(crate) struct Cost {
-    /// Pixels in the buffers that exist at one time.
-    peak: f64,
-    /// Nanoseconds for everything that is drawn, one thing after the other.
-    time: f64,
+    /// In the buffers that exist at one time.
+    pub peak_bytes: f64,
+    /// For everything that is drawn, one thing after the other.
+    pub seconds: f64,
 }
 
-impl Cost {
-    fn new(peak: f64, time: f64) -> Self {
-        Self { peak, time }
-    }
-
-    /// One after the other: the largest peak counts, not the sum.
-    fn then(self, next: Self) -> Self {
-        Self::new(self.peak.max(next.peak), self.time + next.time)
-    }
-
-    /// The same, while buffers of `peak` pixels exist, which take `time` themselves.
-    fn inside(self, peak: f64, time: f64) -> Self {
-        Self::new(self.peak + peak, self.time + time)
-    }
-
-    pub(crate) fn peak_bytes(self) -> f64 {
-        self.peak * BYTES_PER_PIXEL
-    }
-
-    pub(crate) fn seconds(self) -> f64 {
-        self.time / 1e9
-    }
-}
-
-/// What drawing `tree` at `width` x `height` takes.
-pub(crate) fn cost(tree: &usvg::Tree, width: u32, height: u32) -> Cost {
+/// What drawing `tree` at `width` x `height` takes, or as much of it as is over `max_seconds`: a
+/// few nested references can stand for more elements than anyone can count.
+pub(crate) fn cost(tree: &usvg::Tree, width: u32, height: u32, max_seconds: f64) -> Cost {
     let canvas = f64::from(width) * f64::from(height);
-    children(
+    let mut walk = Walk {
+        time: ns::LAYER * canvas,
+        max_time: max_seconds * 1e9,
+    };
+    let layers = walk.children(
         tree.root(),
         Transform::identity(),
         canvas,
         canvas * LAYER_LIMIT,
-    )
-    .inside(canvas, ns::LAYER * canvas)
-}
-
-fn sum(costs: impl Iterator<Item = Cost>) -> Cost {
-    costs.fold(Cost::default(), Cost::then)
+    );
+    Cost {
+        peak_bytes: (canvas + layers) * BYTES_PER_PIXEL,
+        seconds: walk.time / 1e9,
+    }
 }
 
 fn area(width: f32, height: f32) -> f64 {
@@ -94,102 +79,168 @@ fn drawn(bounds: Rect, ts: Transform, target: f64) -> f64 {
         .map_or(0.0, |b| area(b.width() + 1.0, b.height() + 1.0).min(target))
 }
 
-/// What drawing the children of `group` into a buffer of `target` pixels takes besides that
-/// buffer.
-fn children(group: &Group, ts: Transform, target: f64, limit: f64) -> Cost {
-    sum(group.children().iter().map(|node| match node {
-        Node::Group(g) => layer(g, ts, target, limit),
-        Node::Text(t) => layer(t.flattened(), ts, target, limit),
-        Node::Image(image) => match image.kind() {
-            ImageKind::SVG(tree) => children(tree.root(), ts, target, target * LAYER_LIMIT)
-                .inside(target, ns::LAYER * target),
-            _ => {
-                let own = area(image.size().width(), image.size().height());
-                Cost::new(
-                    DECODED_IMAGE * own,
-                    ns::DECODE * own + ns::SHADED * drawn(image.bounding_box(), ts, target),
-                )
+/// The pixels along the lines of `path`, but not those of its horizontal and vertical ones, which
+/// are ten times faster to draw (and d2 masks every connection with a rectangle).
+fn outline(path: &Path, ts: Transform) -> f64 {
+    let (mut first, mut last, mut length) = (Point::zero(), Point::zero(), 0.0);
+    for segment in path.segments() {
+        // A curve is no longer than the lines between its control points.
+        let (points, count) = match segment {
+            PathSegment::MoveTo(p) => {
+                first = p;
+                last = p;
+                ts.map_point(&mut last);
+                continue;
             }
-        },
-        Node::Path(path) => {
-            let own = drawn(path.stroke_bounding_box(), ts, target);
-            let paints = [
-                path.fill().map(|f| (f.paint(), f.opacity())),
-                path.stroke().map(|s| (s.paint(), s.opacity())),
-            ];
-            sum(paints.into_iter().flatten().map(|paint| match paint {
-                (Paint::Pattern(p), _) => pattern(p, ts, limit).inside(0.0, ns::SHADED * own),
-                (Paint::Color(_), o) if o == Opacity::ONE => Cost::new(0.0, ns::PLAIN * own),
-                (Paint::Color(_), _) => Cost::new(0.0, ns::TRANSLUCENT * own),
-                _ => Cost::new(0.0, ns::SHADED * own),
-            }))
+            PathSegment::LineTo(a) => ([a; 3], 1),
+            PathSegment::QuadTo(a, b) => ([a, b, b], 2),
+            PathSegment::CubicTo(a, b, c) => ([a, b, c], 3),
+            PathSegment::Close => ([first; 3], 1),
+        };
+        for mut to in points.into_iter().take(count) {
+            ts.map_point(&mut to);
+            let (x, y) = ((to.x - last.x).abs(), (to.y - last.y).abs());
+            if x > 0.0 && y > 0.0 {
+                length += f64::from(x) + f64::from(y);
+            }
+            last = to;
         }
-    }))
-}
-
-fn layer(group: &Group, ts: Transform, target: f64, limit: f64) -> Cost {
-    let ts = ts.pre_concat(group.transform());
-    if !group.should_isolate() {
-        return children(group, ts, target, limit);
     }
-    let Some(bounds) = group.layer_bounding_box().transform(ts) else {
-        return Cost::default(); // Nor does `resvg` draw it.
-    };
-    // Two pixels on each side for anti-aliasing, and one for rounding.
-    let own = area(bounds.width() + 5.0, bounds.height() + 5.0).min(limit);
-    let filters = group.filters().iter().map(|filter| {
-        // Every primitive's result is kept for a later one; the rest is the source and scratch.
-        let results = (filter.primitives().len() + 3) as f64 * own;
-        let images = filter.primitives().iter().map(|p| match p.kind() {
-            Kind::Image(image) => children(image.root(), ts, own, own),
-            _ => Cost::default(),
-        });
-        sum(images).inside(results, ns::FILTER * results)
-    });
-    children(group, ts, own, limit)
-        .then(sum(filters))
-        .then(group.clip_path().map_or(Cost::default(), |c| clip(c, own)))
-        .then(
-            group
-                .mask()
-                .map_or(Cost::default(), |m| mask(m, ts, own, limit)),
-        )
-        .inside(own, ns::LAYER * own)
+    length
 }
 
-fn clip(path: &ClipPath, target: f64) -> Cost {
-    /// Clipped groups inside a clip path.
-    fn nested(group: &Group, target: f64) -> Cost {
-        sum(group.children().iter().map(|node| match node {
-            Node::Group(g) => {
-                let own = g.clip_path().map_or(Cost::default(), |c| {
-                    clip(c, target).inside(target, ns::LAYER * target)
-                });
-                let nested = nested(g, target);
-                Cost::new(own.peak + nested.peak, own.time + nested.time)
+/// Adds up the time on its way. The functions return the pixels of the buffers that exist
+/// together: things are drawn one after the other, so the largest counts, not the sum.
+struct Walk {
+    time: f64,
+    max_time: f64,
+}
+
+impl Walk {
+    /// Count one element. `false`: there have been too many already, do not look into it.
+    fn visit(&mut self) -> bool {
+        self.time += ns::NODE;
+        self.time <= self.max_time
+    }
+
+    fn max<T>(&mut self, of: impl IntoIterator<Item = T>, f: impl Fn(&mut Self, T) -> f64) -> f64 {
+        of.into_iter()
+            .fold(0.0, |peak, item| f64::max(peak, f(self, item)))
+    }
+
+    /// What drawing the children of `group` into a buffer of `target` pixels takes besides that
+    /// buffer.
+    fn children(&mut self, group: &Group, ts: Transform, target: f64, limit: f64) -> f64 {
+        self.max(group.children(), |walk, node| {
+            if !walk.visit() {
+                return 0.0;
             }
-            _ => Cost::new(0.0, ns::PLAIN * target),
-        }))
+            match node {
+                Node::Group(g) => walk.layer(g, ts, target, limit),
+                Node::Text(t) => walk.layer(t.flattened(), ts, target, limit),
+                Node::Image(image) => match image.kind() {
+                    ImageKind::SVG(tree) => {
+                        walk.time += ns::LAYER * target;
+                        target + walk.children(tree.root(), ts, target, target * LAYER_LIMIT)
+                    }
+                    _ => {
+                        let own = area(image.size().width(), image.size().height());
+                        walk.time +=
+                            ns::DECODE * own + ns::SHADED * drawn(image.bounding_box(), ts, target);
+                        DECODED_IMAGE * own
+                    }
+                },
+                Node::Path(path) => walk.path(path, ts, target, limit),
+            }
+        })
     }
-    let parent = path
-        .clip_path()
-        .map_or(Cost::default(), |c| clip(c, target));
-    parent
-        .then(nested(path.root(), target))
-        .inside(PIXMAP_AND_MASK * target, ns::MASK * target)
-}
 
-fn mask(mask_: &Mask, ts: Transform, target: f64, limit: f64) -> Cost {
-    let parent = mask_
-        .mask()
-        .map_or(Cost::default(), |m| mask(m, ts, target, limit));
-    parent
-        .then(children(mask_.root(), ts, target, limit))
-        .inside(PIXMAP_AND_MASK * target, ns::MASK * target)
-}
+    fn path(&mut self, path: &usvg::Path, ts: Transform, target: f64, limit: f64) -> f64 {
+        let own = drawn(path.stroke_bounding_box(), ts, target);
+        let outline = ns::OUTLINE * outline(path.data(), ts);
+        let paints = [
+            path.fill().map(|f| (f.paint(), f.opacity())),
+            path.stroke().map(|s| (s.paint(), s.opacity())),
+        ];
+        self.max(paints.into_iter().flatten(), |walk, (paint, opacity)| {
+            let per_pixel = match paint {
+                Paint::Color(_) if opacity == Opacity::ONE => ns::PLAIN,
+                Paint::Color(_) => ns::TRANSLUCENT,
+                _ => ns::SHADED,
+            };
+            walk.time += outline + per_pixel * own;
+            match paint {
+                Paint::Pattern(p) => walk.pattern(p, ts, limit),
+                _ => 0.0,
+            }
+        })
+    }
 
-fn pattern(pattern: &Pattern, ts: Transform, limit: f64) -> Cost {
-    let (sx, sy) = ts.pre_concat(pattern.transform()).get_scale();
-    let own = area(pattern.rect().width() * sx, pattern.rect().height() * sy);
-    children(pattern.root(), Transform::from_scale(sx, sy), own, limit).inside(own, ns::LAYER * own)
+    fn layer(&mut self, group: &Group, ts: Transform, target: f64, limit: f64) -> f64 {
+        let ts = ts.pre_concat(group.transform());
+        if !group.should_isolate() {
+            return self.children(group, ts, target, limit);
+        }
+        let Some(bounds) = group.layer_bounding_box().transform(ts) else {
+            return 0.0; // Nor does `resvg` draw it.
+        };
+        // Two pixels on each side for anti-aliasing, and one for rounding.
+        let own = area(bounds.width() + 5.0, bounds.height() + 5.0).min(limit);
+        self.time += ns::LAYER * own;
+        let filters = self.max(group.filters(), |walk, filter| {
+            // Every primitive's result is kept for a later one; the rest is the source and scratch.
+            let results = (filter.primitives().len() + 3) as f64 * own;
+            walk.time += ns::FILTER * results;
+            let images = walk.max(filter.primitives(), |walk, p| match p.kind() {
+                Kind::Image(image) => walk.children(image.root(), ts, own, own),
+                _ => 0.0,
+            });
+            results + images
+        });
+        let children = self.children(group, ts, own, limit);
+        let clip = self.max(group.clip_path(), |walk, c| walk.clip(c, own));
+        let mask = self.max(group.mask(), |walk, m| walk.mask(m, ts, own, limit));
+        own + children.max(filters).max(clip).max(mask)
+    }
+
+    fn clip(&mut self, path: &ClipPath, target: f64) -> f64 {
+        self.time += ns::MASK * target;
+        let parent = self.max(path.clip_path(), |walk, c| walk.clip(c, target));
+        PIXMAP_AND_MASK * target + parent.max(self.clipped(path.root(), target))
+    }
+
+    /// Clipped groups inside a clip path.
+    fn clipped(&mut self, group: &Group, target: f64) -> f64 {
+        self.max(group.children(), |walk, node| {
+            if !walk.visit() {
+                return 0.0;
+            }
+            match node {
+                Node::Group(g) => {
+                    let own = walk.max(g.clip_path(), |walk, c| {
+                        walk.time += ns::LAYER * target;
+                        target + walk.clip(c, target)
+                    });
+                    own + walk.clipped(g, target)
+                }
+                _ => {
+                    walk.time += ns::PLAIN * target;
+                    0.0
+                }
+            }
+        })
+    }
+
+    fn mask(&mut self, mask: &Mask, ts: Transform, target: f64, limit: f64) -> f64 {
+        self.time += ns::MASK * target;
+        let parent = self.max(mask.mask(), |walk, m| walk.mask(m, ts, target, limit));
+        PIXMAP_AND_MASK * target + parent.max(self.children(mask.root(), ts, target, limit))
+    }
+
+    fn pattern(&mut self, pattern: &Pattern, ts: Transform, limit: f64) -> f64 {
+        let (sx, sy) = ts.pre_concat(pattern.transform()).get_scale();
+        let own = area(pattern.rect().width() * sx, pattern.rect().height() * sy);
+        self.time += ns::LAYER * own;
+        own + self.children(pattern.root(), Transform::from_scale(sx, sy), own, limit)
+    }
 }

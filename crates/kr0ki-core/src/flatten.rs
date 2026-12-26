@@ -58,7 +58,8 @@ const BYTES_PER_BYTE: f64 = 6.0;
 
 /// The most seconds one PNG may take to draw, by estimate: as long as a native renderer may take
 /// for the SVG. Nothing can stop the drawing once it has begun. The largest sketched pictures of d2
-/// that fit in the memory take 10.
+/// that fit in the memory take 10. Not in the estimate: to compress a picture that is all lines, 7 s
+/// for 16 million pixels.
 const MAX_DRAW_SECONDS: f64 = 20.0;
 
 /// How long a request waits for its turn, and how many wait. Each one holds its source, which may
@@ -167,13 +168,13 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
         .map_err(|e| FlattenError::InvalidSvg(e.to_string()))?;
 
     let size = tree.size().to_int_size();
-    let cost = cost(&tree, size.width(), size.height());
-    let peak = cost.peak_bytes()
+    let cost = cost(&tree, size.width(), size.height(), MAX_DRAW_SECONDS);
+    let peak = cost.peak_bytes
         + content.chars * BYTES_PER_CHAR
         + content.nodes * BYTES_PER_NODE
         + svg.len() as f64 * BYTES_PER_BYTE;
     // The other way round, a NaN would pass.
-    let fits = peak <= MAX_RASTER_BYTES && cost.seconds() <= MAX_DRAW_SECONDS;
+    let fits = peak <= MAX_RASTER_BYTES && cost.seconds <= MAX_DRAW_SECONDS;
     if !fits {
         return Err(FlattenError::TooLarge(format!(
             "{} x {} pixels",
@@ -435,6 +436,37 @@ mod tests {
         };
         svg_to_png(svg(1).as_bytes()).unwrap();
         too_large(&svg(1000));
+
+        // 140 edges that go to and fro 500 times took 89 s.
+        let svg = |edges: usize| {
+            let edge = format!(
+                r#"<path fill="none" stroke="red" d="M0 0{}"/>"#,
+                "L2000 1990L9 5".repeat(250)
+            );
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="2000">{}</svg>"#,
+                edge.repeat(edges)
+            )
+        };
+        svg_to_png(svg(1).as_bytes()).unwrap();
+        too_large(&svg(140));
+    }
+
+    #[test]
+    fn few_nested_references_that_stand_for_many_elements_are_refused() {
+        // Every level draws the one below 8 times: 8^7 squares of 9 x 9 pixels, in 5 KB.
+        let mut levels =
+            String::from(r#"<clipPath id="c0"><rect width="9" height="9"/></clipPath>"#);
+        for i in 1..=7 {
+            let square = format!(
+                r##"<rect width="9" height="9" clip-path="url(#c{})"/>"##,
+                i - 1
+            );
+            levels += &format!(r#"<clipPath id="c{i}">{}</clipPath>"#, square.repeat(8));
+        }
+        too_large(&format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{levels}<rect width="9" height="9" clip-path="url(#c7)"/></svg>"##
+        ));
     }
 
     #[tokio::test(start_paused = true)]
