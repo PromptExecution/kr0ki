@@ -14,7 +14,7 @@ anyhow.workspace = true
 thiserror.workspace = true
 serde = { workspace = true }
 sha2.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "time"] }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
 reqwest = { workspace = true, features = ["stream"] }
 tracing.workspace = true
 syn = { version = "2", features = ["full", "parsing", "visit"] }
@@ -115,8 +115,9 @@ regorus = { version = "0.12.0", default-features = false, features = [
     "yaml",
 ] }
 
-# A memory limit for the d2 and dot child processes (src/native_render.rs), without unsafe code.
-[target.'cfg(target_os = "linux")'.dependencies]
+# Without unsafe code: a memory limit for the d2 and dot child processes (src/native_render.rs),
+# and ending a whole process group (src/verification_runner.rs).
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process"] }
 
 [dev-dependencies]
