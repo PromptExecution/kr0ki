@@ -226,6 +226,69 @@ async fn a_missing_kroki_is_a_limitation_when_a_native_renderer_works() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Both ways to a PNG that end in kr0ki's own rasterizer: a native renderer and Kroki, each of
+/// which refuses PNG and draws the SVG that `dot` gives for `digraph{a[width=200,height=200]}`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_png_that_would_exhaust_memory_is_the_clients_error() {
+    use kr0ki_core::native_render::NativeConfig;
+    use wiremock::matchers::path;
+
+    const HUGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="14408pt" height="14408pt"><rect width="9" height="9"/></svg>"#;
+    let mut state = test_state("huge-png");
+    let dir = std::env::temp_dir().join(format!("kr0ki-huge-png-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("cache")).unwrap();
+    let dot = dir.join("dot");
+    std::fs::write(
+        &dot,
+        format!("#!/bin/sh\n[ \"$1\" = -V ] && echo 'dot 9.9' >&2 || echo '{HUGE}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&dot, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let kroki = wiremock::MockServer::start().await;
+    for (output, response) in [
+        (
+            "svg",
+            wiremock::ResponseTemplate::new(200).set_body_string(HUGE),
+        ),
+        (
+            "png",
+            wiremock::ResponseTemplate::new(400).set_body_string("Unsupported output format"),
+        ),
+    ] {
+        wiremock::Mock::given(path(format!("/nomnoml/{output}")))
+            .respond_with(response)
+            .mount(&kroki)
+            .await;
+    }
+    let config = NativeConfig {
+        d2: Some("/nonexistent/d2".into()),
+        dot: Some(dot),
+        ..Default::default()
+    };
+    let backend = NativeFirstBackend::discover(&config, HttpKrokiBackend::new(kroki.uri())).await;
+    assert_eq!(backend.native().len(), 1);
+    state.service = Arc::new(RenderService::new(backend, FsCache::new(dir.join("cache"))));
+    let app = test_app(state);
+
+    for format in ["graphviz", "nomnoml"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/render/{format}?output=png"))
+                    .body(Body::from("digraph{a[width=200,height=200]}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let (status, body) = body_string(resp).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{format}");
+        assert!(body.contains("bad_source"), "{format}: {body}");
+        assert!(body.contains("19211 x 19211 pixels"), "{format}: {body}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn contract_headers_present_on_all_responses() {
     let app = test_app(test_state("contract-headers"));

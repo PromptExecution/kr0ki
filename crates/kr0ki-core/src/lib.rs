@@ -47,6 +47,7 @@ pub mod mcp_surface;
 pub mod mcp_tool;
 pub mod native_render;
 pub mod probe;
+mod raster_memory;
 pub mod rdf_store;
 pub mod recompute;
 pub mod render;
@@ -96,7 +97,14 @@ async fn render_bytes_with_png_fallback<B: RenderBackend>(
         Ok(bytes) => Ok(bytes),
         Err(RenderError::BadSource { .. }) if output == OutputKind::Png => {
             let svg = backend.render(format, OutputKind::Svg, source).await?;
-            flatten::svg_to_png(&svg).map_err(|e| RenderError::Flatten(e.to_string()))
+            flatten::svg_to_png(&svg).map_err(|e| match e {
+                // The other limits on a diagram (`native_render::Limits`) answer the same way.
+                flatten::FlattenError::TooLarge(_) => RenderError::BadSource {
+                    status: 400,
+                    body: e.to_string(),
+                },
+                e => RenderError::Flatten(e.to_string()),
+            })
         }
         Err(other) => Err(other),
     }
