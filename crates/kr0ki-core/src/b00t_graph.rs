@@ -250,11 +250,26 @@ impl D2Emitter {
     }
 }
 
+/// One double-quoted D2 string holding `text` exactly. `"` and `\` are escaped so the token cannot end
+/// early, `$` so D2 neither substitutes `${name}` nor rejects the diagram over a bare `$`, and a newline
+/// (which D2 refuses inside double quotes) becomes `\n`, D2's own line break. `|`, `#`, `;`, `:`, `{` and
+/// `}` have no meaning inside quotes.
+pub(crate) fn d2_string(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('$', "\\$")
+            .replace('\n', "\\n")
+    )
+}
+
 /// D2 identifiers can be quoted with `"..."` to allow arbitrary characters;
-/// escape any embedded `"` and `\` so the result is always a single valid
-/// quoted-string token.
+/// see [`d2_string`] for the escaping. D2 v0.7.1 also pastes ids unescaped into a JavaScript template
+/// literal for its dagre layout, where a backtick or `${` in an id would be run as code. Those two are
+/// percent-encoded here; an id is a key, and what people read is the label.
 pub(crate) fn d2_quote(id: &str) -> String {
-    format!("\"{}\"", id.replace('\\', "\\\\").replace('"', "\\\""))
+    d2_string(&id.replace('`', "%60").replace("${", "$%7B"))
 }
 
 /// D2 labels after `:` are *not* safe as bare trailing text: a label
@@ -264,11 +279,11 @@ pub(crate) fn d2_quote(id: &str) -> String {
 /// structure rather than label content. Always emit the label as a quoted
 /// D2 string — the same escaping [`d2_quote`] uses for ids — so arbitrary
 /// caller-supplied text (a ReqIF requirement title, an RDF `rdfs:label`, a
-/// SysML element name) can never alter diagram structure. A raw newline
-/// would still break the line-oriented statement format this module
-/// builds, so it's flattened to a space before quoting.
+/// SysML element name) can never alter diagram structure. A newline is
+/// flattened to a space: these are one-line labels. Use [`d2_string`] for a
+/// label that is meant to wrap.
 pub(crate) fn d2_escape_label(label: &str) -> String {
-    d2_quote(&label.replace('\n', " "))
+    d2_string(&label.replace('\n', " "))
 }
 
 #[cfg(test)]
@@ -448,6 +463,22 @@ mod tests {
             1,
             "malicious braces must not open a nested D2 block across lines"
         );
+    }
+
+    #[test]
+    fn d2_strings_escape_substitutions_newlines_quotes_and_backslashes() {
+        // Each expectation was checked against d2 v0.7.1. A bare `$` or `${x}` fails the whole diagram.
+        assert_eq!(d2_escape_label("$5 ${HOME}"), r#""\$5 \${HOME}""#);
+        assert_eq!(d2_escape_label("a\nb | `c`"), r#""a b | `c`""#);
+        assert_eq!(d2_string("a\nb"), r#""a\nb""#);
+        assert_eq!(d2_string(r#"C:\new "x""#), r#""C:\\new \"x\"""#);
+        assert_eq!(d2_quote("two\nlines"), r#""two\nlines""#);
+    }
+
+    #[test]
+    fn d2_ids_cannot_reach_the_layout_engine_as_javascript() {
+        assert_eq!(d2_quote("a${b}`c"), r#""a\$%7Bb}%60c""#);
+        assert_eq!(d2_quote("Outer$Inner"), r#""Outer\$Inner""#);
     }
 
     #[test]

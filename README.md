@@ -210,7 +210,7 @@ HTTP is enough for raw text).
 | `/render/k8s-topology` | POST | `?output`, `?view`; multi-doc Kubernetes YAML → UFO graph → D2 → render |
 | `/render/kubediagram` | POST | `?output=svg\|dot_json`; manifest (≤1 MiB) proxied to the KubeDiagrams worker; not cached |
 | `/render/rust-source` | POST | `?output`, `?view`; one Rust file (≤1 MiB) |
-| `/render/requirements-view` | POST | requirement views as a diagram |
+| `/render/requirements-view` | POST | requirement views as a diagram; body `{graph, request, render?}`, see [below](#requirement-diagrams) |
 | `/render/sysmlv2/projects/{p}/commits/{c}` | POST | `?output`, `?view`; needs `KR0KI_SYSMLV2_BASE_URL` |
 | `/requirements/import`, `/requirements/import/url`, `/requirements/views` | POST | ReqIF/ReqIFz import (bytes / HTTPS fetch) and views |
 | `/model/projects`, `/model/projects/{p}/commits`, `…/commits/{c}/snapshot`, `…/elements`, `…/roots`, `…/elements/{e}/relationships` | GET | read-only proxy of the model server; `snapshot` also loads the disposable graph |
@@ -224,6 +224,32 @@ HTTP is enough for raw text).
 | `/api/examples`, `/playbook/api/examples.json`, `/api/catalog` | GET | fixture catalog and the intent-first diagram-type taxonomy |
 | `/playbook`, `/playbook/…` | GET | the built Vue playb00k |
 | `/docs`, `/docs/api.json`, `/docs/api.tomllm`, `/docs/api.rustdoc` | GET | docs harvested from kr0ki's own Rust source |
+
+### Requirement diagrams
+
+`POST /render/requirements-view` takes a graph from `/requirements/import`, a view `request`, and optional drawing
+options in `render`:
+
+```json
+{
+  "graph": { "…": "a graph from /requirements/import" },
+  "request": { "kind": "traceability", "root_id": "REQ-1", "direction": "upstream", "max_depth": 4 },
+  "render": { "group_by": "source", "color_by": "topic", "layout": "right" }
+}
+```
+
+- A box shows the title and the first ~130 characters of the text. An edge shows a verb; an edge that is not asserted
+  also says `(inferred)` or `(proposed)` and is dashed.
+- `traceability` with a `root_id` (a requirement's `id`, which may differ from its title) keeps only the trace links reachable from it in `direction` (default `downstream`)
+  within `max_depth` (default 3), and marks the root with a double border. Without `root_id` it is the whole model.
+  `/requirements/views` answers the same way.
+- `render.group_by` / `render.color_by` name any requirement attribute (keys are lower case after a ReqIF import).
+  `group_by` draws one container per value; `color_by` defaults to it. Six colour-blind-safe colours go to the most
+  frequent values in the view, the rest share white; the value is always written out too. An attribute that no
+  requirement in the graph has is a `422 unknown_requirement_attribute`.
+- `render.layout` is `down` or `right`. For more than about 30 boxes use `right` and `color_by` without `group_by`:
+  D2's default layout engine routes lines across boxes once they sit in containers.
+- `?brand=` is not read here; brands apply to `/render/sysmlv2/…` only.
 
 **StoryB00k sidecar** (port `:8789`, same host; CORS-gated to the playbook origins):
 

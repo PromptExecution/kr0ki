@@ -61,7 +61,7 @@ stable.
 | Endpoint | Contract |
 |---|---|
 | `POST /requirements/views` | JSON `{ graph, request }` → typed `ViewResult` JSON. No D2 or Kroki call. |
-| `POST /render/requirements-view?output=svg\|png` | Same JSON → induced graph → D2 → existing cache-aware renderer. A behaviour request without confirmation returns `409 behaviour_confirmation_required`. |
+| `POST /render/requirements-view?output=svg\|png` | Same JSON, plus optional `render` drawing options (README, "Requirement diagrams") → induced graph → D2 → existing cache-aware renderer. A behaviour request without confirmation returns `409 behaviour_confirmation_required`. |
 
 `crates/kr0ki-core/src/requirements_render.rs` is the only graph-to-D2 adapter. This
 keeps ReqIF/Flexo mechanics outside `kr0ki-core` rendering semantics.
