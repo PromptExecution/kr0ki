@@ -136,6 +136,8 @@ impl NativeRenderer {
         }
         args.extend(["-", "-"]);
         let mut d2 = Self::new(DiagramFormat::D2, program, &version, args, vec![], confined);
+        // Collect garbage earlier: 300 nodes with 600 labelled edges take 130 MiB so, and else 150.
+        d2.env.push(("GOGC", "40"));
         if !confined {
             // Its layout runs in a JavaScript engine: 256 MiB for 900 nodes. Not what the
             // container ships, so the default's arithmetic does not apply.

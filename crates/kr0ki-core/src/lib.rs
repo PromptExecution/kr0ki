@@ -83,7 +83,7 @@ use render::{RenderBackend, RenderError};
 /// `d2`, `wavedrom`, at least) and reject a native PNG request with "Unsupported
 /// output format". Rather than hand-maintain that support matrix, always try the
 /// backend's native PNG first; only on rejection, render SVG and flatten it locally
-/// via [`flatten::svg_to_png`]. A genuinely bad diagram source fails identically on
+/// via [`flatten::render_png`]. A genuinely bad diagram source fails identically on
 /// the SVG attempt too, so this never masks a real syntax error — it costs one extra
 /// backend round-trip on the first (uncached) request for such a format, never on a
 /// cache hit.
@@ -97,7 +97,7 @@ async fn render_bytes_with_png_fallback<B: RenderBackend>(
         Ok(bytes) => Ok(bytes),
         Err(RenderError::BadSource { .. }) if output == OutputKind::Png => {
             let svg = backend.render(format, OutputKind::Svg, source).await?;
-            flatten::svg_to_png(&svg).map_err(|e| match e {
+            flatten::render_png(svg).await.map_err(|e| match e {
                 // The other limits on a diagram (`native_render::Limits`) answer the same way.
                 flatten::FlattenError::TooLarge(_) => RenderError::BadSource {
                     status: 400,

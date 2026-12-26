@@ -7,8 +7,11 @@
 //! [`crate::RenderService`] always asks the backend for native PNG first and only
 //! flattens here on rejection — see its module docs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
+
+use tokio::sync::Semaphore;
+use usvg::roxmltree::{self, NodeId};
 
 use crate::raster_memory::peak_bytes;
 
@@ -27,12 +30,12 @@ pub enum FlattenError {
     Encode(String),
 }
 
-/// The most memory one PNG may take while it is drawn, by the estimate of `raster_memory`.
+/// The most memory one PNG may take while it is drawn, by estimate. [`render_png`] draws one at
+/// a time.
 ///
-/// kr0ki's container may use 512 MiB (`deploy/kr0ki-local.pod.yaml`): this, 160 MiB for a `d2`
-/// or `dot` running at the same time (`native_render::Limits`), and the server itself. A PNG is
-/// drawn on one of the runtime's worker threads, of which there is one per CPU, and the
-/// container has one CPU, so there it is the limit for all PNGs together.
+/// kr0ki's container may use 512 MiB and one CPU (`deploy/kr0ki-local.pod.yaml`): this, 160 MiB
+/// for a `d2` or `dot` running at the same time (`native_render::Limits`), and the server itself.
+/// There may be as many of those children as there are CPUs: give it 160 MiB more for each.
 ///
 /// It is 84 million pixels at 4 bytes each, but a masked or translucent part of the picture is
 /// drawn into buffers of its own. d2 masks its connections: a large one of 18000 x 2000 pixels
@@ -42,8 +45,28 @@ const MAX_RASTER_BYTES: f64 = 320.0 * 1024.0 * 1024.0;
 /// The most characters of `<text>`. Their outlines are laid out before the size of the picture
 /// is known, at 0.4 to 1.2 KB each, in a time that grows with the square of a line's length.
 /// d2 stops at 1024 shapes, so this is a hundred characters for every one of them.
-const MAX_TEXT_CHARS: usize = 100_000;
+const MAX_TEXT_CHARS: f64 = 100_000.0;
 const BYTES_PER_CHAR: f64 = 1200.0;
+
+/// The most XML nodes, copies made by `<use>` included. 1000 shapes of d2 or dot take 20 000.
+const MAX_NODES: u32 = 200_000;
+/// Measured: 700 for a small `<path>`.
+const BYTES_PER_NODE: f64 = 800.0;
+/// Path data grows when it is parsed. Measured: 6 for the shortest commands.
+const BYTES_PER_BYTE: f64 = 6.0;
+
+/// [`svg_to_png`] away from the async threads, and one at a time: the memory limit is for one.
+pub(crate) async fn render_png(svg: Vec<u8>) -> Result<Vec<u8>, FlattenError> {
+    static ONE_AT_A_TIME: Semaphore = Semaphore::const_new(1);
+    let permit = ONE_AT_A_TIME.acquire().await.expect("never closed");
+    tokio::task::spawn_blocking(move || {
+        // Moved in here, because the drawing goes on when the request is dropped.
+        let _permit = permit;
+        svg_to_png(&svg)
+    })
+    .await
+    .unwrap_or_else(|e| Err(FlattenError::Encode(e.to_string())))
+}
 
 /// Render `svg` to PNG bytes at the SVG's own intrinsic pixel size (no upscaling).
 pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
@@ -56,35 +79,44 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
         // can put any path there. Embedded `data:` images still draw.
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
-            // It also unpacks a gzipped SVG, to whatever size that has. Browsers do not.
-            resolve_data: Box::new(|mime, data, options| {
-                if data.starts_with(&[0x1f, 0x8b]) {
-                    return None;
-                }
-                usvg::ImageHrefResolver::default_data_resolver()(mime, data, options)
+            // An SVG in one is a document of its own, parsed (and unzipped, and nested) as a side
+            // effect of reading this one, before anything can be said about its size. It is left
+            // out. `text/plain` is an SVG too, if nothing else fits.
+            resolve_data: Box::new(|mime, data, options| match mime {
+                "image/svg+xml" | "text/plain" => None,
+                _ => usvg::ImageHrefResolver::default_data_resolver()(mime, data, options),
             }),
         },
         ..usvg::Options::default()
     };
     let svg = std::str::from_utf8(svg).map_err(|e| FlattenError::InvalidSvg(e.to_string()))?;
     // As `usvg::Tree::from_str` does it.
-    let xml = usvg::roxmltree::ParsingOptions {
+    let xml = roxmltree::ParsingOptions {
         allow_dtd: true,
+        nodes_limit: MAX_NODES,
         ..Default::default()
     };
-    let doc = usvg::roxmltree::Document::parse_with_options(svg, xml)
-        .map_err(|e| FlattenError::InvalidSvg(e.to_string()))?;
-    let chars = text_chars(&doc);
-    if chars > MAX_TEXT_CHARS {
+    let doc = roxmltree::Document::parse_with_options(svg, xml).map_err(|e| match e {
+        roxmltree::Error::NodesLimitReached => {
+            FlattenError::TooLarge(format!("over {MAX_NODES} elements"))
+        }
+        e => FlattenError::InvalidSvg(e.to_string()),
+    })?;
+    let content = expanded(&doc);
+    if content.chars > MAX_TEXT_CHARS || content.nodes > f64::from(MAX_NODES) {
         return Err(FlattenError::TooLarge(format!(
-            "{chars} characters of text"
+            "{} characters of text, {} elements",
+            content.chars, content.nodes
         )));
     }
     let tree = usvg::Tree::from_xmltree(&doc, &options)
         .map_err(|e| FlattenError::InvalidSvg(e.to_string()))?;
 
     let size = tree.size().to_int_size();
-    let peak = peak_bytes(&tree, size.width(), size.height()) + chars as f64 * BYTES_PER_CHAR;
+    let peak = peak_bytes(&tree, size.width(), size.height())
+        + content.chars * BYTES_PER_CHAR
+        + content.nodes * BYTES_PER_NODE
+        + svg.len() as f64 * BYTES_PER_BYTE;
     if !peak.is_finite() || peak > MAX_RASTER_BYTES {
         return Err(FlattenError::TooLarge(format!(
             "{} x {} pixels",
@@ -100,13 +132,55 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
     encode(pixmap).map_err(|e| FlattenError::Encode(e.to_string()))
 }
 
-fn text_chars(doc: &usvg::roxmltree::Document) -> usize {
-    doc.descendants()
-        .filter(|n| n.tag_name().name() == "text")
-        .flat_map(|n| n.descendants())
-        .filter_map(|n| n.is_text().then(|| n.text())?)
-        .map(|t| t.chars().count())
-        .sum()
+/// What `usvg` will have to build. In `f64`, because `<use>` of `<use>` multiplies.
+#[derive(Clone, Copy, Default)]
+struct Content {
+    nodes: f64,
+    /// Characters in `<text>`.
+    chars: f64,
+}
+
+/// The content of `doc` with every `<use>` replaced by what it refers to.
+fn expanded(doc: &roxmltree::Document) -> Content {
+    let ids: HashMap<&str, NodeId> = doc
+        .descendants()
+        .filter_map(|n| Some((n.attribute("id")?, n.id())))
+        .collect();
+    // `None`: being counted. A `<use>` inside its own target is an error that `usvg` skips.
+    let mut done: HashMap<NodeId, Option<Content>> = HashMap::new();
+    // A stack, not recursion: elements can be nested deeper than a thread's stack.
+    let mut open = vec![(doc.root().id(), false)];
+    while let Some((id, visited)) = open.pop() {
+        let node = doc.get_node(id).expect("an id of this document");
+        let target = matches!(node.tag_name().name(), "use" | "tref")
+            .then(|| {
+                let href = node
+                    .attribute("href")
+                    .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))?;
+                ids.get(href.trim().strip_prefix('#')?).copied()
+            })
+            .flatten();
+        let parts = node.children().map(|n| n.id()).chain(target);
+        if visited {
+            let mut sum = Content {
+                nodes: 1.0,
+                chars: 0.0,
+            };
+            if node.is_text() && node.ancestors().any(|n| n.tag_name().name() == "text") {
+                sum.chars = node.text().map_or(0, |t| t.chars().count()) as f64;
+            }
+            for part in parts.filter_map(|id| done.get(&id).copied().flatten()) {
+                sum.nodes += part.nodes;
+                sum.chars += part.chars;
+            }
+            done.insert(id, Some(sum));
+        } else if let std::collections::hash_map::Entry::Vacant(entry) = done.entry(id) {
+            entry.insert(None);
+            open.push((id, true));
+            open.extend(parts.map(|id| (id, false)));
+        }
+    }
+    done[&doc.root().id()].unwrap_or_default()
 }
 
 /// `Pixmap::encode_png`, but it consumes the pixmap: that one copies it, which doubles the
@@ -273,14 +347,6 @@ mod tests {
         too_large(&within(&format!(
             r#"<image width="9" height="9" href="data:image/png;base64,{bomb}"/>"#
         )));
-        // An SVG in a `data:` image is a document of its own.
-        let inner = within(&nested("opacity=\".5\"", 30))
-            .replace('"', "'")
-            .replace('<', "%3C")
-            .replace('#', "%23");
-        too_large(&within(&format!(
-            r#"<image width="2000" height="2000" href="data:image/svg+xml,{inner}"/>"#
-        )));
     }
 
     #[test]
@@ -295,6 +361,53 @@ mod tests {
         };
         svg_to_png(svg(50).as_bytes()).unwrap();
         too_large(&svg(501));
+    }
+
+    #[test]
+    fn copies_made_by_use_are_counted() {
+        let svg = |body: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="9" height="9">{body}</svg>"#
+            )
+        };
+        let line = format!("<text y=\"9\">{}</text>", "x".repeat(200));
+        let texts = format!("<defs><g id=\"a\">{}</g></defs>", line.repeat(50));
+        svg_to_png(svg(&format!("{texts}<use href=\"#a\"/>")).as_bytes()).unwrap();
+        too_large(&svg(&(texts.clone() + &"<use href=\"#a\"/>".repeat(10))));
+        too_large(&svg(&(texts + &"<use xlink:href=\"#a\"/>".repeat(10))));
+
+        // Each level doubles the one before: 2^40 rectangles.
+        let mut levels = String::from(r#"<g id="l0"><rect width="1" height="1"/></g>"#);
+        for i in 1..=40 {
+            let below = i - 1;
+            levels +=
+                &format!(r##"<g id="l{i}"><use href="#l{below}"/><use href="#l{below}"/></g>"##);
+        }
+        too_large(&svg(&format!("<defs>{levels}</defs><use href=\"#l40\"/>")));
+        // One that contains itself is no larger for it.
+        let own = r##"<g id="a"><use href="#a"/><rect width="1" height="1"/></g>"##;
+        svg_to_png(svg(own).as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn an_svg_in_a_data_image_is_left_out() {
+        // 50 lines of text, drawn 300 times: 21 KB that took over 512 MiB.
+        let line = format!("<text y='9'>{}</text>", "x".repeat(200));
+        let inner = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><rect width='9' height='9'/><defs><g id='a'>{}</g></defs>{}</svg>",
+            line.repeat(50),
+            "<use href='#a'/>".repeat(300)
+        )
+        .replace('<', "%3C")
+        .replace('#', "%23");
+        for mime in ["image/svg+xml", "text/plain"] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><image width="9" height="9" href="data:{mime},{inner}"/></svg>"#
+            );
+            let png = svg_to_png(svg.as_bytes()).unwrap();
+            let pixmap = tiny_skia::Pixmap::decode_png(&png).unwrap();
+            assert!(pixmap.pixels().iter().all(|p| p.alpha() == 0), "{mime}");
+        }
     }
 
     #[test]
