@@ -13,12 +13,19 @@ RUN apk add --no-cache curl \
       --output /opt/plantuml.jar \
  && echo "${PLANTUML_SHA256}  /opt/plantuml.jar" | sha256sum -c -
 
+# Project rule: where a JVM is unavoidable it is Amazon Corretto. Same major version as the Temurin the base image ships.
+FROM docker.io/library/amazoncorretto:21-al2023-headless AS jdk
+RUN mkdir /out && cp -a "$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")" /out/jdk
+
 FROM docker.io/yuzutech/kroki@sha256:22055fcf1d088349ee18d2643bc18b7704a39d09280fdee5b1cbde7a99bd5528 AS kroki-configured
 
 COPY --from=plantuml-download /opt/plantuml.jar /opt/kr0ki/plantuml.jar
 COPY containers/kroki-compat/plantuml-java /usr/local/bin/plantuml-java
 
 USER root
+# The base image's PATH, Kroki's entrypoint and plantuml-java all resolve `java` from this directory.
+RUN rm -rf /opt/java/openjdk
+COPY --from=jdk /out/jdk /opt/java/openjdk
 RUN chmod 0755 /usr/local/bin/plantuml-java \
  && printf '@startuml\nAlice -> Bob: compatibility check\n@enduml\n' \
     | /usr/local/bin/plantuml-java -pipe -tsvg \
