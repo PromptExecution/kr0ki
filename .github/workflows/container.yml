@@ -1,8 +1,8 @@
 name: Container
 
 # Builds the kr0ki-server image, draws with it, and publishes it to ghcr.io/promptexecution/kr0ki.
-# Pull requests build and test only. main publishes `latest` and `sha-<commit>`; a tag vX.Y.Z also publishes X.Y.Z.
-# Consumers pin a digest or `sha-<commit>`, never `latest`.
+# main publishes `sha-<commit>`; a tag vX.Y.Z also publishes X.Y.Z. Every other run only builds and tests.
+# There is no `latest`: consumers pin a digest.
 
 on:
   push:
@@ -18,61 +18,49 @@ on:
       - playbook/**
       - containers/kr0ki-server/**
       - .dockerignore
+      - .github/actions/kr0ki-image/**
       - .github/workflows/container.yml
+      - LICENSE
+      - NOTICE
   workflow_dispatch:
 
-env:
-  IMAGE: ghcr.io/promptexecution/kr0ki
-  DOCKER_BUILD_RECORD_UPLOAD: false # no GitHub artifact storage
+permissions:
+  contents: read
 
+# Each published commit has a group of its own: in a shared one, a newer run would replace a waiting one.
 concurrency:
-  group: container-${{ github.ref }}
+  group: container-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   image:
+    if: ${{ !(github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/kr0ki-image
+
+  publish:
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=sha,format=long,prefix=sha-
-            type=semver,pattern={{version}}
-      # amd64 only: Rust under arm64 emulation takes hours, and no consumer runs arm64 yet.
-      - name: Build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: containers/kr0ki-server/Containerfile
-          platforms: linux/amd64
-          load: true
-          tags: kr0ki:candidate
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Draw with it
-        run: ENGINE=docker containers/kr0ki-server/smoke.sh kr0ki:candidate
-      - name: Log in to the registry
-        if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/kr0ki-image
+        id: image
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       # Push the image that was tested, not a rebuild of it.
       - name: Publish
-        if: github.event_name != 'pull_request'
         env:
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ steps.image.outputs.tags }}
         run: |
           set -euo pipefail
           while read -r tag; do

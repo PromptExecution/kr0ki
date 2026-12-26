@@ -1,0 +1,33 @@
+name: kr0ki image
+description: Build the kr0ki-server image as kr0ki:candidate and draw with it
+outputs:
+  tags:
+    description: The names to publish it under
+    value: ${{ steps.meta.outputs.tags }}
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+    - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+      id: meta
+      with:
+        images: ghcr.io/promptexecution/kr0ki
+        flavor: latest=false
+        tags: |
+          type=sha,format=long,prefix=sha-
+          type=semver,pattern={{version}}
+    # amd64 only: Rust under arm64 emulation takes hours, and no consumer runs arm64 yet.
+    - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      env:
+        DOCKER_BUILD_RECORD_UPLOAD: false # no GitHub artifact storage
+      with:
+        context: .
+        file: containers/kr0ki-server/Containerfile
+        platforms: linux/amd64
+        load: true
+        tags: kr0ki:candidate
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+    - shell: bash
+      run: ENGINE=docker containers/kr0ki-server/smoke.sh kr0ki:candidate

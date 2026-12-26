@@ -21,5 +21,16 @@ draw() { # <format> <svg|png> <what the answer must contain> ; source on stdin
 draw d2 svg '<svg' <<< 'a -> b'
 draw d2 png PNG <<< 'a -> b'
 draw graphviz svg '<svg' <<< 'digraph { a -> b }'
-curl -fsS "$url/playbook/" | grep -q '<html' || { echo "failed: playbook" >&2; exit 1; }
+# Without fonts a PNG still comes out, only with no text in it.
+png() { curl -fsS --data-binary "digraph { a [fixedsize=true, width=2, label=\"$1\"] }" "$url/render/graphviz?output=png" | sha256sum; }
+text=$(png kr0ki) blank=$(png ' ')
+[ "$text" != "$blank" ] || { echo "failed: no text in a graphviz png" >&2; exit 1; }
+
+page=$(curl -fsS "$url/playbook/")
+assets=$(grep -oE 'assets/[^"]+\.(js|css)' <<< "$page") || { echo "failed: the playbook page names no assets" >&2; exit 1; }
+for asset in $assets; do curl -fsS -o /dev/null "$url/playbook/$asset"; done
+
+for file in kr0ki/LICENSE kr0ki/NOTICE d2/LICENSE.txt d2/THIRD_PARTY_NOTICES.txt graphviz/COPYING alpine/EPL-1.0.txt alpine/PACKAGES.txt; do
+  "$engine" exec "$id" test -s "/usr/share/licenses/$file" || { echo "failed: licence $file is missing" >&2; exit 1; }
+done
 echo "ok: $image"

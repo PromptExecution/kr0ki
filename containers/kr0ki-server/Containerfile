@@ -43,6 +43,18 @@ RUN apk add --no-cache curl \
  && install -D -m 0644 -t /usr/share/licenses/d2 \
       "/tmp/d2-v${D2_VERSION}/LICENSE.txt" "/tmp/d2-v${D2_VERSION}/THIRD_PARTY_NOTICES.txt"
 
+# Alpine's packages come without their licence texts. A public image has to carry them.
+FROM docker.io/library/alpine:3.22 AS licences
+
+RUN apk add --no-cache font-dejavu=2.37-r6 graphviz=12.2.1-r0 \
+ && mkdir -p /licences/alpine /licences/graphviz \
+ && apk list --installed 2>/dev/null | sort > /licences/alpine/PACKAGES.txt \
+ && apk add --no-cache graphviz-doc=12.2.1-r0 spdx-licenses-text \
+ && cp /usr/share/doc/graphviz/COPYING /usr/share/doc/graphviz/cpl1.0.txt /licences/graphviz/ \
+ && for id in $(sed 's/.*{[^}]*} (\(.*\)) \[installed\].*/\1/' /licences/alpine/PACKAGES.txt | tr -s ' ()' '\n' | sort -u); do \
+      if [ -f "/usr/share/spdx/text/$id.txt" ]; then cp "/usr/share/spdx/text/$id.txt" /licences/alpine/; fi; \
+    done
+
 FROM docker.io/library/alpine:3.22
 
 # Graphviz's checksum is in Alpine's signed package index, which apk verifies.
@@ -52,6 +64,8 @@ COPY --from=build /src/target/release/kr0ki /usr/local/bin/kr0ki
 COPY --from=d2-download /usr/local/bin/d2 /usr/local/bin/d2
 # d2 is MPL-2.0 and links other people's Go packages: their terms go where the binary goes.
 COPY --from=d2-download /usr/share/licenses/d2 /usr/share/licenses/d2
+COPY --from=licences /licences /usr/share/licenses
+COPY LICENSE NOTICE /usr/share/licenses/kr0ki/
 COPY --from=playbook /playbook/dist /usr/share/kr0ki-playbook
 
 USER kr0ki
