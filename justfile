@@ -53,6 +53,10 @@ test-live backend="http://127.0.0.1:8010":
 test-live-png backend="http://127.0.0.1:8010":
     KR0KI_TEST_BACKEND={{backend}} cargo test -p kr0ki-core --test live_png -- --ignored --nocapture
 
+# Native d2/dot rendering with the real programs; needs no Kroki.
+test-live-native:
+    cargo test -p kr0ki-core --test native_live -- --ignored --nocapture
+
 # Exercise every test-backed playb00k example through the deployed HTTP service.
 test-playbook kr0ki_url="http://127.0.0.1:8787":
     KR0KI_PLAYBOOK_URL={{kr0ki_url}} cargo test -p kr0ki-server --test playbook_live -- --ignored --nocapture

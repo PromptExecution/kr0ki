@@ -9,7 +9,7 @@ Machine-specific addresses never live in tracked files — they come from the gi
 | Service | Default | What it is | Started by |
 |---|---|---|---|
 | `kr0ki` server | `0.0.0.0:8787` | axum HTTP service: render loop, `/model/*`, `/docs`, playbook host | `just start` / `just run` / `just dev` / pod |
-| Kroki-compatible backend | `127.0.0.1:8010` | private renderer (`KROKI_SAFE_MODE=secure`); never point at public kroki.io | `just dev-kroki-up` / pod |
+| Kroki-compatible backend | `127.0.0.1:8010` | private renderer for everything but natively drawn D2/Graphviz (`KROKI_SAFE_MODE=secure`); never point at public kroki.io | `just dev-kroki-up` / pod |
 | StoryB00k agent | `0.0.0.0:8789` | AG-UI SSE sidecar; talks to an OpenAI-compatible LLM and to kr0ki tools | `just start-agent` / pod |
 | Playbook dev server | `0.0.0.0:5173` | Vite dev server (`pnpm --dir playbook dev`); proxies `/api` to kr0ki | manual |
 | SysML v2 model server | unset | optional; enables the `/model/*` routes | external |
@@ -33,6 +33,8 @@ day to day:
 | `KR0KI_STORYB00K_MAX_OUTPUT_CHARS` / `_THREAD_TTL_SECS` | agent | defaults 20000 / 6 h |
 | `KR0KI_SYSMLV2_BASE_URL`, `KR0KI_SYSMLV2_TOKEN` | server | turn on `/model/*` (incl. `POST /model/projects/{id}/sync`) |
 | `KR0KI_PLAYBOOK_DIR` | server | built playbook to serve (default `playbook/dist`) |
+| `KR0KI_NATIVE_RENDER` | server | default on: D2 and Graphviz are drawn by the installed `d2` and `dot`, without Kroki; `0`/`false`/`off`/`no` turns that off (see [§3a](#3a-native-rendering-d2-and-graphviz-without-kroki)) |
+| `KR0KI_D2_BIN`, `KR0KI_DOT_BIN` | server | paths of `d2` and `dot`; default: the first on `PATH` |
 | `KR0KI_CONTRACT_URI` | server | value of the `X-Kr0ki-Contract` header; an invalid value falls back to the default with a warning |
 | `KR0KI_AUTH_TOKEN` | server | bearer auth on every route **except `/health`**, which is always exempt (readiness probes, `just validate-server`) |
 
@@ -54,6 +56,26 @@ Other modes:
 | `just dev` | foreground against our own pinned kroki-compat image via plain podman (`just dev-kroki-up/down`). For iteration only — re-verify with `pod-up` before calling fixture work done |
 | `just pod-build` / `pod-up` / `pod-down` | podman builds, import into the local k0s cluster, `kubectl` owns the lifecycle. `pod-env` turns `.env` into the `kr0ki-local-env` Secret without printing values |
 | `just static-docs` | static GitHub-Pages-compatible mdb00k/playb00k bundle into `site/` |
+
+## 3a. Native rendering: D2 and Graphviz without Kroki
+
+Kroki is a Java process, and it draws these two formats by running `d2` and `dot` itself. kr0ki runs them directly
+when they are installed (`crates/kr0ki-core/src/native_render.rs`); every other format still needs Kroki, and these
+two fall back to it when their program is missing or fails a test render at startup. A server with no Kroki at all
+starts normally and answers `502 backend_unavailable` for the other formats.
+
+- **Which formats are native:** the startup log, and `/health` → `checks.native_renderers`. With Kroki down and a
+  native renderer working, `status` stays `ok` and `limitations` says what is missing.
+- **d2 version:** use 0.10 or newer (`github.com/d2lang/d2`; the old module path `oss.terrastruct.com/d2` stops at
+  0.7). Older versions cannot deny file access, so kr0ki refuses source with imports (`@...`) or icons (`422
+  bad_source`).
+- **What a source cannot do:** read a file (d2 imports and local icons are errors; `dot` draws the node without its
+  image), fetch a URL (a remote icon stays a link), run longer than 20 s, or produce more than 16 MiB. This is not an
+  OS sandbox; keep `dot` patched.
+- **`PNG`** is the native SVG flattened by kr0ki, as for D2 through Kroki.
+- **Temp directory:** each render gets an empty working directory under `TMPDIR` (default `/tmp`), which must be
+  writable (the pod mounts an `emptyDir` there).
+- **Cache:** the program's version is part of the cache key, so an upgrade or a switch to or from Kroki renders anew.
 
 ## 4. Running the agent
 
@@ -99,6 +121,7 @@ limits). The playbook calls it before chatting, and kr0ki's own `/health` probes
 | `just check` | `cargo fmt --check` + `clippy -D warnings` (the CI gate) |
 | `just test` | Rust workspace, the two MCP bridge suites, the agent's unittest suite (in its `.venv`), playbook vitest |
 | `just test-live` / `test-live-png` | live render against the backend (`KR0KI_TEST_BACKEND`) |
+| `just test-live-native` | the real `d2` and `dot`, including that a source cannot read files (`KR0KI_D2_BIN`, `KR0KI_DOT_BIN`) |
 | `just test-playbook [url]` | every catalog fixture through a running server, twice (bytes + cache hit) |
 | `just playbook-e2e [url]` | health + the genuine D2 Rust-flow SVG + cache hit |
 | `tests/functional/run-tests.sh` | API/agent smoke; reads `BASE_URL` / `AGENT_URL`, then `.env`, then loopback |
