@@ -15,6 +15,8 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY templates ./templates
+# assurance.rs embeds skills/requirements-authoring/SKILL.md.
+COPY skills ./skills
 RUN cargo build --release -p kr0ki-server
 
 # d2, for native rendering without Kroki (a static Go binary, so the musl base is fine).
