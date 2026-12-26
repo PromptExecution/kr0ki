@@ -25,6 +25,8 @@ futures-util = "0.3"
 resvg = "0.48.1"
 usvg = "0.48.1"
 tiny-skia = "0.12.0"
+# What tiny-skia encodes with; direct, to encode a pixmap without the copy its own method makes.
+png = "0.18"
 kr0ki-sysmlv2-client = { path = "../kr0ki-sysmlv2-client" }
 # Box 2 of the five-box ingestion pipeline (PLAN-KR0KI-002 §2): the canonical
 # UFO-typed semantic graph. Pinned to an exact tag, per this crate's own

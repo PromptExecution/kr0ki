@@ -1421,6 +1421,7 @@ dependencies = [
  "oxigraph",
  "oxrdf",
  "oxttl",
+ "png",
  "quote",
  "regorus",
  "reqrs",
