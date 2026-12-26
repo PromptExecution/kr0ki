@@ -412,6 +412,83 @@ async fn behaviour_render_requires_human_confirmation() {
     assert!(body.contains("behaviour_confirmation_required"));
 }
 
+/// Post `payload` to the render route in front of a stub backend; also returns the D2 the stub was sent.
+async fn render_requirements(
+    tag: &str,
+    payload: &serde_json::Value,
+) -> (StatusCode, String, String) {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/d2/svg"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("<svg/>"))
+        .mount(&server)
+        .await;
+    let dir = std::env::temp_dir().join(format!(
+        "kr0ki-http-test-{}-{tag}-backend",
+        std::process::id()
+    ));
+    let mut state = test_state(tag);
+    state.service = Arc::new(RenderService::new(
+        HttpKrokiBackend::new(server.uri()),
+        FsCache::new(dir),
+    ));
+    let response = test_app(state)
+        .oneshot(
+            Request::post("/render/requirements-view")
+                .header("content-type", "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (status, body) = body_string(response).await;
+    let requests = server.received_requests().await.unwrap();
+    let sent = requests
+        .first()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .unwrap_or_default();
+    (status, body, sent)
+}
+
+#[tokio::test]
+async fn requirements_render_options_reach_the_diagram_and_are_optional() {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&requirement_view_payload("decomposition", None)).unwrap();
+    let (status, body, d2) = render_requirements("requirements-render-default", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        d2,
+        "\"r1\": \"Top\"\n\"r2\": \"Child\"\n\"r1\" -> \"r2\": contains\n"
+    );
+
+    payload["graph"]["requirements"][0]["attributes"] = serde_json::json!({"team": "red"});
+    payload["render"] = serde_json::json!({"group_by": "team", "layout": "right"});
+    let (status, body, d2) = render_requirements("requirements-render-options", &payload).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(d2.starts_with("direction: right\n"), "{d2}");
+    assert!(
+        d2.contains("\"team: red\".\"r1\" -> \"team (not set)\".\"r2\""),
+        "{d2}"
+    );
+}
+
+#[tokio::test]
+async fn requirements_render_refuses_a_misspelt_attribute_or_option() {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&requirement_view_payload("decomposition", None)).unwrap();
+    payload["render"] = serde_json::json!({"color_by": "teem"});
+    let (status, body, _) = render_requirements("requirements-render-attribute", &payload).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body.contains("unknown_requirement_attribute") && body.contains("teem"),
+        "{body}"
+    );
+
+    payload["render"] = serde_json::json!({"colour": "team"});
+    let (status, body, _) = render_requirements("requirements-render-field", &payload).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("unknown field `colour`"), "{body}");
+}
+
 #[tokio::test]
 async fn model_routes_return_503_when_no_client_is_configured() {
     let app = test_app(test_state("model-unconfigured"));

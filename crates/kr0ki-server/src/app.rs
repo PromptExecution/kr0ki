@@ -315,6 +315,9 @@ async fn formats() -> Json<Vec<&'static str>> {
 struct RequirementsViewInput {
     graph: kr0ki_core::requirements::RequirementGraph,
     request: kr0ki_core::requirements::ViewRequest,
+    /// How to draw it. `/requirements/views` returns no drawing and does not read this.
+    #[serde(default)]
+    render: kr0ki_core::requirements_render::RenderOptions,
 }
 
 /// `POST /requirements/import` — accept a raw ReqIF XML document or ReqIFz
@@ -453,7 +456,7 @@ async fn import_requirements_url(body: Bytes) -> Response {
 /// `POST /requirements/views` — return an induced typed graph, not diagram
 /// source. This is the stable view contract for requirements clients.
 async fn requirements_view(Json(input): Json<RequirementsViewInput>) -> Response {
-    match input.graph.view(&input.request) {
+    match kr0ki_core::requirements_render::view(&input.graph, &input.request) {
         Ok(view) => Json(view).into_response(),
         Err(error) => error_json(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1250,7 +1253,14 @@ async fn render_requirements_view(
             "confirm the recommended behaviour view before rendering it",
         );
     }
-    let view = match input.graph.view(&input.request) {
+    if let Some(name) = input.render.unknown_attribute(&input.graph) {
+        return error_json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_requirement_attribute",
+            &format!("no requirement in the graph has an attribute named {name:?}"),
+        );
+    }
+    let view = match kr0ki_core::requirements_render::view(&input.graph, &input.request) {
         Ok(view) => view,
         Err(error) => {
             return error_json(
@@ -1264,7 +1274,11 @@ async fn render_requirements_view(
         .get("output")
         .and_then(|v| OutputKind::from_param(v))
         .unwrap_or(OutputKind::Svg);
-    let d2 = kr0ki_core::requirements_render::to_d2(&view);
+    let d2 = kr0ki_core::requirements_render::to_d2_with(
+        &view,
+        &input.render,
+        input.request.root_id.as_deref(),
+    );
     match state.service.render(DiagramFormat::D2, output, &d2).await {
         Ok(rendered) => rendered_response(output, rendered),
         Err(error) => service_error_response(error),
