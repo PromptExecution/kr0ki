@@ -15,7 +15,9 @@ use kr0ki_core::audit_log::AuditLog;
 use kr0ki_core::change_service::in_memory::InMemoryServer;
 use kr0ki_core::change_service::ChangeService;
 use kr0ki_core::verification_runner::{CommandExecutor, ExecRequest, ExecResult, RevisionProbe};
-use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
+use kr0ki_core::{
+    cache::FsCache, native_render::NativeFirstBackend, render::HttpKrokiBackend, RenderService,
+};
 
 use crate::app::assurance::{AssuranceRuntime, ChangeApi};
 use crate::app::gateway::{AuthMode, Gateway, Identity};
@@ -74,7 +76,7 @@ pub async fn start_with(tag: &str, public_ui: bool) -> Harness {
     std::fs::create_dir_all(&tmp).unwrap();
 
     let service = RenderService::new(
-        HttpKrokiBackend::new("http://127.0.0.1:1"),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new("http://127.0.0.1:1")),
         FsCache::new(tmp.join("cache")),
     );
     let audit = Arc::new(AuditLog::open(tmp.join("audit").join("audit.jsonl")).unwrap());

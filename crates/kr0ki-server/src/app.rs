@@ -18,11 +18,12 @@ use axum::{
 use kr0ki_core::{
     cache::{CacheStatus, OutputKind},
     format::DiagramFormat,
-    render::{HttpKrokiBackend, RenderError},
+    native_render::NativeFirstBackend,
+    render::RenderError,
     RenderService, Rendered, ServiceError,
 };
 
-pub type Service = RenderService<HttpKrokiBackend>;
+pub type Service = RenderService<NativeFirstBackend>;
 
 // Declared here (not in main.rs) so every build context that includes app.rs
 // — the bin crate and the integration-test binaries — resolves this module
@@ -285,10 +286,13 @@ a { color: #5271ff; }
     } else {
       parts.push('LLM not configured');
     }
-    if (!h.checks.kroki_backend.ok) { parts.push('render backend DOWN'); }
+    if (!h.checks.kroki_backend.ok) {
+      var native = h.checks.native_renderers.map(function (r) { return r.format; }).join(', ');
+      parts.push(native ? 'kroki DOWN, only ' + native + ' render' : 'render backend DOWN');
+    }
     if (h.status !== 'ok') {
       var failed = [];
-      if (!h.checks.kroki_backend.ok) failed.push('kroki backend');
+      if (!h.checks.kroki_backend.ok && !h.checks.native_renderers.length) failed.push('kroki backend');
       if (h.checks.stores && !h.checks.stores.cache_dir.writable) failed.push('cache dir');
       parts.push('failing: ' + failed.join(', '));
     }

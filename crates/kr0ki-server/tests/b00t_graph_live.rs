@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
+use kr0ki_core::{
+    cache::FsCache, native_render::NativeFirstBackend, render::HttpKrokiBackend, RenderService,
+};
 use tower::ServiceExt;
 
 #[path = "../src/app.rs"]
@@ -47,7 +49,10 @@ async fn b00t_graph_renders_a_real_turtle_fixture_to_svg() {
         .unwrap();
 
     let cache_dir = base.join(".cache");
-    let service = RenderService::new(HttpKrokiBackend::new(backend_url), FsCache::new(&cache_dir));
+    let service = RenderService::new(
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(backend_url)),
+        FsCache::new(&cache_dir),
+    );
     let contract = Arc::new(contract::ContractReference::default());
     let state = AppState {
         service: Arc::new(service),

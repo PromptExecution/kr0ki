@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
+use kr0ki_core::{
+    cache::FsCache, native_render::NativeFirstBackend, render::HttpKrokiBackend, RenderService,
+};
 use tower::ServiceExt; // oneshot
 
 const BEHAVIOR_FIXTURE: &str = include_str!("../../kr0ki-behavior/tests/fixtures/behavior.json");
@@ -94,7 +96,7 @@ use app::{router, AppState};
 fn test_state(tag: &str) -> AppState {
     let dir = std::env::temp_dir().join(format!("kr0ki-http-test-{}-{}", std::process::id(), tag));
     let service = RenderService::new(
-        HttpKrokiBackend::new("http://127.0.0.1:1"), // unreachable — must never be called by these tests
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new("http://127.0.0.1:1")), // unreachable — must never be called by these tests
         FsCache::new(dir),
     );
     AppState {
@@ -150,11 +152,78 @@ async fn health_ok() {
     assert!(body.contains("\"uptime_secs\""));
     assert!(body.contains("\"started_at\""));
     assert!(body.contains("\"kroki_backend\""));
+    assert!(body.contains("\"native_renderers\":[]"));
+    assert!(body.contains("no format can be rendered"));
     assert!(body.contains("\"stores\""));
     assert!(body.contains("\"cache_dir\""));
     assert!(body.contains("\"llm\""));
     assert!(body.contains("\"configured\":false"));
     assert!(body.contains("\"model_count\""));
+}
+
+/// A script with `dot`'s command line stands in for it, startup check included.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_missing_kroki_is_a_limitation_when_a_native_renderer_works() {
+    use kr0ki_core::native_render::NativeConfig;
+
+    let mut state = test_state("native-health");
+    let dir = std::env::temp_dir().join(format!("kr0ki-native-health-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dot = dir.join("dot");
+    std::fs::write(
+        &dot,
+        "#!/bin/sh\n[ \"$1\" = -V ] && echo 'dot 9.9' >&2 || echo '<svg id=\"native\"/>'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&dot, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let backend = NativeFirstBackend::discover(
+        &NativeConfig {
+            d2: Some("/nonexistent/d2".into()),
+            dot: Some(dot),
+            ..Default::default()
+        },
+        HttpKrokiBackend::new("http://127.0.0.1:1"),
+    )
+    .await;
+    std::fs::create_dir_all(dir.join("cache")).unwrap();
+    state.service = Arc::new(RenderService::new(backend, FsCache::new(dir.join("cache"))));
+    let app = test_app(state);
+
+    let resp = app
+        .clone()
+        .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (_, body) = body_string(resp).await;
+    let health: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["status"], "ok", "{body}");
+    assert_eq!(health["checks"]["kroki_backend"]["ok"], false);
+    assert_eq!(
+        health["checks"]["native_renderers"][0]["format"],
+        "graphviz"
+    );
+    assert_eq!(
+        health["checks"]["native_renderers"][0]["version"],
+        "dot 9.9"
+    );
+    let limitation = health["limitations"][0].as_str().unwrap();
+    assert!(limitation.contains("only graphviz"), "{limitation}");
+
+    let post = |path: &str| Request::post(path).body(Body::from("a -> b")).unwrap();
+    let resp = app.clone().oneshot(post("/render/graphviz")).await.unwrap();
+    let (status, body) = body_string(resp).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("native"));
+
+    let resp = app.oneshot(post("/render/plantuml")).await.unwrap();
+    let (status, body) = body_string(resp).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(
+        body.contains("`plantuml` is rendered by the Kroki backend"),
+        "{body}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[tokio::test]
@@ -471,7 +540,7 @@ async fn render_sysmlv2_snapshot_uses_the_model_api_not_source_language_input() 
 
     let mut state = test_state_with_sysmlv2_client("render-sysmlv2", server.uri());
     state.service = Arc::new(RenderService::new(
-        HttpKrokiBackend::new(server.uri()),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(server.uri())),
         FsCache::new(std::env::temp_dir().join(format!(
             "kr0ki-http-test-{}-render-sysmlv2-backend",
             std::process::id()
@@ -1385,7 +1454,7 @@ async fn render_k8s_topology_recognized_view_query_param_renders_only_that_view(
 
     let mut state = test_state("k8s-topology-goodview");
     state.service = Arc::new(RenderService::new(
-        HttpKrokiBackend::new(server.uri()),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(server.uri())),
         FsCache::new(std::env::temp_dir().join(format!(
             "kr0ki-http-test-{}-k8s-topology-goodview-backend",
             std::process::id()
@@ -1496,7 +1565,7 @@ async fn render_rust_source_end_to_end_through_a_real_backend() {
 
     let mut state = test_state("rust-source-e2e");
     state.service = Arc::new(RenderService::new(
-        HttpKrokiBackend::new(server.uri()),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(server.uri())),
         FsCache::new(std::env::temp_dir().join(format!(
             "kr0ki-http-test-{}-rust-source-e2e-backend",
             std::process::id()
@@ -2049,7 +2118,7 @@ async fn sysmlv2_render_labels_nodes_with_names_but_keys_them_by_id() {
         .await;
     let mut state = test_state_with_sysmlv2_client("render-sysmlv2-names", server.uri());
     state.service = Arc::new(RenderService::new(
-        HttpKrokiBackend::new(server.uri()),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(server.uri())),
         FsCache::new(std::env::temp_dir().join(format!(
             "kr0ki-http-test-{}-render-sysmlv2-names",
             std::process::id()
@@ -2092,7 +2161,7 @@ fn brand_state(tag: &str, backend: &str, sysml: &str) -> (AppState, std::path::P
     std::fs::write(dir.join("garbage/brand.json"), "not json").unwrap();
     let mut state = test_state_with_sysmlv2_client(tag, sysml.to_owned());
     state.service = Arc::new(RenderService::new(
-        HttpKrokiBackend::new(backend),
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new(backend)),
         FsCache::new(std::env::temp_dir().join(format!(
             "kr0ki-http-test-{}-{tag}-cache",
             std::process::id()

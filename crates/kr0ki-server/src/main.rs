@@ -5,7 +5,14 @@
 //!   KR0KI_PUBLIC_UI            `1`/`true`: serve the static /playbook UI without a token (a browser navigation cannot
 //!                              send one); data routes still need it. Default off.
 //!   KR0KI_CACHE_DIR            default ./.kr0ki-cache
-//!   KR0KI_BACKEND_URL          default http://127.0.0.1:8010 (private SECURE-mode Kroki)
+//!   KR0KI_BACKEND_URL          default http://127.0.0.1:8010 (private SECURE-mode Kroki). Not
+//!                              needed for the natively rendered formats, d2 and graphviz.
+//!   KR0KI_NATIVE_RENDER        default on: draw d2 and graphviz with the installed `d2` and `dot`
+//!                              programs; `0`/`false`/`off`/`no` sends them to Kroki too.
+//!   KR0KI_D2_BIN               path of `d2` (default: first on PATH). Use 0.10 or newer: older
+//!                              ones cannot deny file access, so imports and icons are refused.
+//!   KR0KI_DOT_BIN              path of Graphviz `dot` (default: first on PATH). A program that is
+//!                              missing or fails a test render at startup leaves its format to Kroki.
 //!   KR0KI_AUTH_TOKEN           if set, require `Authorization: Bearer <token>` on every
 //!                              request except /health (FR7 minimal implementation).
 //!   B00T_GRAPH_ARTIFACTS_PATH  if set, enables GET /b00t-graph/:tag (kr0ki#13) —
@@ -38,7 +45,12 @@ pub mod workspace_types;
 use std::sync::Arc;
 
 use anyhow::Context;
-use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
+use kr0ki_core::{
+    cache::FsCache,
+    native_render::{NativeConfig, NativeFirstBackend},
+    render::HttpKrokiBackend,
+    RenderService,
+};
 
 use crate::app::assurance::{AssuranceRuntime, ChangeApi};
 use crate::app::gateway::{AuthMode, Gateway};
@@ -123,7 +135,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let service = RenderService::new(
-        HttpKrokiBackend::new(&backend_url),
+        NativeFirstBackend::discover(
+            &NativeConfig::from_env(),
+            HttpKrokiBackend::new(&backend_url),
+        )
+        .await,
         FsCache::new(&cache_dir),
     );
     let contract = Arc::new(contract::ContractReference::from_env());

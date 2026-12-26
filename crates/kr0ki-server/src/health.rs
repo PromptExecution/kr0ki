@@ -15,8 +15,8 @@ const CHECK_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Serialize)]
 pub struct HealthReport {
-    /// "ok" when core rendering paths are healthy, "degraded" when any
-    /// dependency check failed. Always 200 so the readiness probe never
+    /// "ok" when kr0ki can render (natively or through Kroki) and cache, else
+    /// "degraded"; see `limitations` for what "ok" leaves out. Always 200 so the readiness probe never
     /// flap-fails on an optional dependency.
     pub status: &'static str,
     pub service: &'static str,
@@ -28,6 +28,8 @@ pub struct HealthReport {
     pub uptime_secs: u64,
     /// Ledgrrr contract reference (DESIGN-NOTE-ledgrrr-state-contract-registry.md).
     pub contract: String,
+    /// What does not work although the service as a whole does, in plain words.
+    pub limitations: Vec<String>,
     pub checks: Checks,
 }
 
@@ -35,6 +37,9 @@ pub struct HealthReport {
 pub struct Checks {
     /// Kroki-compatible render backend (KR0KI_BACKEND_URL).
     pub kroki_backend: Dependency,
+    /// Formats drawn by a program inside kr0ki's own container or host; every
+    /// other format needs `kroki_backend`.
+    pub native_renderers: Vec<NativeRendererCheck>,
     /// kr0ki-mcp sidecar's KubeDiagrams listener, if configured.
     pub kubediagram_worker: Option<Dependency>,
     /// AG-UI storyb00k sidecar (:8789), if configured.
@@ -50,6 +55,14 @@ pub struct Checks {
     /// its actual persistence surfaces, reported honestly as such.
     pub stores: StoresCheck,
     pub caller_auth: bool,
+}
+
+/// A program that passed a test render at startup.
+#[derive(Serialize)]
+pub struct NativeRendererCheck {
+    pub format: &'static str,
+    pub program: String,
+    pub version: String,
 }
 
 #[derive(Serialize)]
@@ -291,7 +304,21 @@ pub async fn collect(state: &AppState) -> HealthReport {
         error: Some("OPENAI_API_KEY / OPENAI_API_URL not configured".into()),
     });
 
-    let core_healthy = kroki.ok && cache_dir.writable;
+    let native_renderers: Vec<NativeRendererCheck> = state
+        .service
+        .backend()
+        .native()
+        .iter()
+        .map(|r| NativeRendererCheck {
+            format: r.format.kroki_slug(),
+            program: r.program.display().to_string(),
+            version: r.version.clone(),
+        })
+        .collect();
+    let core_healthy = (kroki.ok || !native_renderers.is_empty()) && cache_dir.writable;
+    let limitations = kroki_limitation(kroki.ok, &native_renderers)
+        .into_iter()
+        .collect();
     let uptime = state.started_at.elapsed();
 
     HealthReport {
@@ -301,8 +328,10 @@ pub async fn collect(state: &AppState) -> HealthReport {
         started_at: humantime_or_fallback(state.boot_wall_clock),
         uptime_secs: uptime.as_secs(),
         contract: state.contract.uri.clone(),
+        limitations,
         checks: Checks {
             kroki_backend: to_dep(&backend_url, kroki),
+            native_renderers,
             kubediagram_worker: kubediagram_url
                 .as_deref()
                 .map(|url| to_dep(url, kubediagram.unwrap())),
@@ -322,6 +351,20 @@ pub async fn collect(state: &AppState) -> HealthReport {
             caller_auth: state.auth_token.is_some(),
         },
     }
+}
+
+fn kroki_limitation(kroki_ok: bool, native: &[NativeRendererCheck]) -> Option<String> {
+    if kroki_ok {
+        return None;
+    }
+    let formats: Vec<_> = native.iter().map(|r| r.format).collect();
+    Some(match formats.as_slice() {
+        [] => "the Kroki backend is unreachable: no format can be rendered".into(),
+        some => format!(
+            "the Kroki backend is unreachable: only {} can be rendered (natively)",
+            some.join(" and ")
+        ),
+    })
 }
 
 fn humantime_or_fallback(boot: std::time::SystemTime) -> String {
