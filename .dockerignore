@@ -1,0 +1,7 @@
+# Read by both podman and docker. No image needs these, and target/ alone is several gigabytes.
+.git
+**/target
+**/node_modules
+playbook/dist
+site
+.env
