@@ -45,6 +45,7 @@ pub mod graph_store;
 pub mod k8s_recognizer;
 pub mod mcp_surface;
 pub mod mcp_tool;
+pub mod native_render;
 pub mod probe;
 pub mod rdf_store;
 pub mod recompute;
@@ -73,7 +74,7 @@ pub mod sysml_lift;
 pub mod sysml_render;
 pub mod ufo_graph;
 
-use cache::{cache_key, model_cache_key, CacheStatus, FsCache, OutputKind};
+use cache::{cache_key, model_cache_key, renderer_key, CacheStatus, FsCache, OutputKind};
 use format::DiagramFormat;
 use render::{RenderBackend, RenderError};
 
@@ -130,6 +131,10 @@ impl<B: RenderBackend> RenderService<B> {
         Self { backend, cache }
     }
 
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
     /// Base URL of the render backend when the backend is HTTP-backed (health
     /// reporting). Non-HTTP test backends report `None`.
     pub fn backend_url(&self) -> Option<&str> {
@@ -143,8 +148,8 @@ impl<B: RenderBackend> RenderService<B> {
 
     /// Render `source` as `format` to `output`, serving from cache on a hit.
     ///
-    /// Deterministic: the same `(format, output, source)` always yields the same
-    /// `key`, and a cache hit returns byte-identical output to the render that
+    /// Deterministic: the same `(format, output, source)` drawn by the same renderer
+    /// always yields the same `key`, and a cache hit returns byte-identical output to the render that
     /// populated it (PRD NFR1).
     pub async fn render(
         &self,
@@ -152,7 +157,10 @@ impl<B: RenderBackend> RenderService<B> {
         output: OutputKind,
         source: &str,
     ) -> Result<Rendered, ServiceError> {
-        let key = cache_key(format, output, source);
+        let key = renderer_key(
+            cache_key(format, output, source),
+            self.backend.renderer_id(format),
+        );
 
         if let Some(bytes) = self.cache.get(&key, output).await? {
             return Ok(Rendered {
@@ -193,11 +201,14 @@ impl<B: RenderBackend> RenderService<B> {
         content_hash: &str,
         rule_set_version: &str,
     ) -> Result<Rendered, ServiceError> {
-        let key = model_cache_key(
-            view_kind,
-            format.kroki_slug(),
-            content_hash,
-            rule_set_version,
+        let key = renderer_key(
+            model_cache_key(
+                view_kind,
+                format.kroki_slug(),
+                content_hash,
+                rule_set_version,
+            ),
+            self.backend.renderer_id(format),
         );
 
         if let Some(bytes) = self.cache.get(&key, output).await? {
@@ -413,6 +424,48 @@ mod tests {
         let key = cache_key(DiagramFormat::D2, OutputKind::Svg, "x");
         assert_eq!(cache.get(&key, OutputKind::Svg).await.unwrap(), None);
 
+        let _ = tokio::fs::remove_dir_all(cache.root()).await;
+    }
+
+    #[tokio::test]
+    async fn a_new_renderer_version_is_a_new_key_and_an_unversioned_backend_keeps_the_old_one() {
+        struct Versioned(Option<&'static str>);
+        impl RenderBackend for Versioned {
+            async fn render(
+                &self,
+                _f: DiagramFormat,
+                _o: OutputKind,
+                _s: &str,
+            ) -> Result<Vec<u8>, RenderError> {
+                Ok(self.0.unwrap_or("kroki").as_bytes().to_vec())
+            }
+            fn renderer_id(&self, _f: DiagramFormat) -> Option<&str> {
+                self.0
+            }
+        }
+        let cache = tmp_cache("renderer-id");
+        let mut keys = std::collections::BTreeSet::new();
+        for id in [None, Some("native/1 d2 v1"), Some("native/1 d2 v2")] {
+            let svc = RenderService::new(Versioned(id), cache.clone());
+            let raw = svc
+                .render(DiagramFormat::D2, OutputKind::Svg, "a")
+                .await
+                .unwrap();
+            let model = svc
+                .render_model("v", DiagramFormat::D2, OutputKind::Svg, "a", "h", "")
+                .await
+                .unwrap();
+            for r in [&raw, &model] {
+                assert_eq!(r.status, CacheStatus::Miss, "{id:?}");
+                assert_eq!(r.bytes, id.unwrap_or("kroki").as_bytes());
+            }
+            if id.is_none() {
+                assert_eq!(raw.key, cache_key(DiagramFormat::D2, OutputKind::Svg, "a"));
+                assert_eq!(model.key, model_cache_key("v", "d2", "h", ""));
+            }
+            keys.extend([raw.key, model.key]);
+        }
+        assert_eq!(keys.len(), 6);
         let _ = tokio::fs::remove_dir_all(cache.root()).await;
     }
 

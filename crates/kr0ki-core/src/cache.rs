@@ -112,6 +112,31 @@ pub fn model_cache_key(
     s
 }
 
+/// Fold the renderer's identity into a [`cache_key`] or [`model_cache_key`].
+///
+/// Two renderers, or two versions of one, draw the same source as different bytes, and an
+/// artifact's key must name one artifact (PRD NFR1; `/cache/{key}` may sit behind a CDN). It is
+/// the same rule that puts `rule_set_version` in [`model_cache_key`]: whatever changes the
+/// output belongs in the key. `None` (Kroki, whose version kr0ki does not know) leaves the key
+/// as it was, so artifacts cached before native rendering existed stay valid.
+pub fn renderer_key(key: String, renderer_id: Option<&str>) -> String {
+    let Some(renderer_id) = renderer_id else {
+        return key;
+    };
+    let mut h = Sha256::new();
+    h.update(b"kr0ki-renderer/v1");
+    h.update([0x1f]);
+    h.update(key.as_bytes());
+    h.update([0x1f]);
+    h.update(renderer_id.as_bytes());
+    let digest = h.finalize();
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
 /// The cache key for one KubeDiagrams proxy-route render
 /// (`POST /render/kubediagram`).
 ///

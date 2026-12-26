@@ -14,7 +14,7 @@ anyhow.workspace = true
 thiserror.workspace = true
 serde = { workspace = true }
 sha2.workspace = true
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "time"] }
 reqwest = { workspace = true, features = ["stream"] }
 tracing.workspace = true
 syn = { version = "2", features = ["full", "parsing", "visit"] }
