@@ -3514,11 +3514,12 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ufo-types"
-version = "0.15.0"
-source = "git+https://github.com/PromptExecution/ufo-types?rev=1846e6f20c68e8eb614556386a56cd3077446cdb#1846e6f20c68e8eb614556386a56cd3077446cdb"
+version = "0.16.0"
+source = "git+https://github.com/PromptExecution/ufo-types?rev=fdac0b29196a3605abf02380dce9451aff12af33#fdac0b29196a3605abf02380dce9451aff12af33"
 dependencies = [
  "anyhow",
  "chrono",
+ "quick-xml 0.36.2",
  "reqrs",
  "rpassword",
  "schemars",

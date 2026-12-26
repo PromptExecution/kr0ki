@@ -203,3 +203,125 @@ fn an_empty_requirement_graph_roundtrips_to_another_empty_graph() {
     assert!(reimported.requirements.is_empty());
     assert!(reimported.relations.is_empty());
 }
+
+/// One requirement as another tool writes it: `attributes` are `(kind, LONG-NAME, value)`, where
+/// `kind` is `STRING` or `XHTML`.
+fn foreign_reqif(long_name: Option<&str>, attributes: &[(&str, &str, &str)]) -> String {
+    let (mut definitions, mut values) = (String::new(), String::new());
+    for (i, (kind, name, value)) in attributes.iter().enumerate() {
+        definitions.push_str(&format!(
+            r#"<ATTRIBUTE-DEFINITION-{kind} IDENTIFIER="AD-{i}" LONG-NAME="{name}"><TYPE><DATATYPE-DEFINITION-{kind}-REF>DT-{kind}</DATATYPE-DEFINITION-{kind}-REF></TYPE></ATTRIBUTE-DEFINITION-{kind}>"#
+        ));
+        let definition = format!(
+            "<DEFINITION><ATTRIBUTE-DEFINITION-{kind}-REF>AD-{i}</ATTRIBUTE-DEFINITION-{kind}-REF></DEFINITION>"
+        );
+        values.push_str(&match *kind {
+            "XHTML" => format!("<ATTRIBUTE-VALUE-XHTML>{definition}<THE-VALUE>{value}</THE-VALUE></ATTRIBUTE-VALUE-XHTML>"),
+            _ => format!(r#"<ATTRIBUTE-VALUE-STRING THE-VALUE="{value}">{definition}</ATTRIBUTE-VALUE-STRING>"#),
+        });
+    }
+    let long_name = long_name.map_or(String::new(), |n| format!(r#" LONG-NAME="{n}""#));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<REQ-IF xmlns="http://www.omg.org/spec/ReqIF/20110401/reqif.xsd" xmlns:reqif-xhtml="http://www.w3.org/1999/xhtml">
+  <THE-HEADER><REQ-IF-HEADER IDENTIFIER="FOREIGN"></REQ-IF-HEADER></THE-HEADER>
+  <CORE-CONTENT><REQ-IF-CONTENT>
+    <DATATYPES>
+      <DATATYPE-DEFINITION-STRING IDENTIFIER="DT-STRING" LONG-NAME="String"/>
+      <DATATYPE-DEFINITION-XHTML IDENTIFIER="DT-XHTML" LONG-NAME="XHTML"/>
+    </DATATYPES>
+    <SPEC-TYPES><SPEC-OBJECT-TYPE IDENTIFIER="ST-REQUIREMENT" LONG-NAME="Requirement">
+      <SPEC-ATTRIBUTES>{definitions}</SPEC-ATTRIBUTES>
+    </SPEC-OBJECT-TYPE></SPEC-TYPES>
+    <SPEC-OBJECTS><SPEC-OBJECT IDENTIFIER="REQ-1"{long_name}>
+      <TYPE><SPEC-OBJECT-TYPE-REF>ST-REQUIREMENT</SPEC-OBJECT-TYPE-REF></TYPE>
+      <VALUES>{values}</VALUES>
+    </SPEC-OBJECT></SPEC-OBJECTS>
+  </REQ-IF-CONTENT></CORE-CONTENT>
+</REQ-IF>"#
+    )
+}
+
+/// Import `xml`, edit the title and the text, export, and import that.
+fn edit_and_return(xml: &str) -> (String, Requirement) {
+    let mut graph = parse_and_lower(xml.as_bytes(), &config()).expect("foreign ReqIF must import");
+    assert!(graph.requirements[0].title.starts_with("Old title"));
+    assert!(graph.requirements[0].text.starts_with("Old text"));
+    graph.requirements[0].title = "New title".into();
+    graph.requirements[0].text = "New text & <more>.\nSecond line.".into();
+    let exported = export_bundle_to_xml(&graph).expect("export must succeed");
+    let mut back = parse_and_lower(exported.as_bytes(), &config()).expect("own ReqIF must import");
+    (exported, back.requirements.remove(0))
+}
+
+#[test]
+fn edits_survive_when_the_title_and_text_came_from_the_reserved_attributes() {
+    // Importers are to be forgiving about the case of the reserved names.
+    for (name, text) in [("ReqIF.Name", "ReqIF.Text"), ("REQIF.NAME", "reqif.text")] {
+        let xml = foreign_reqif(
+            Some("Old title from LONG-NAME"),
+            &[
+                (
+                    "XHTML",
+                    name,
+                    "<reqif-xhtml:div>Old title</reqif-xhtml:div>",
+                ),
+                (
+                    "XHTML",
+                    text,
+                    "<reqif-xhtml:div><reqif-xhtml:p>Old text with <reqif-xhtml:b>markup</reqif-xhtml:b>.</reqif-xhtml:p></reqif-xhtml:div>",
+                ),
+                ("STRING", "ReqIF.ForeignID", "PUMP-7"),
+            ],
+        );
+        let (exported, req) = edit_and_return(&xml);
+        assert_eq!(req.title, "New title");
+        assert_eq!(req.text, "New text & <more>.\nSecond line.");
+        assert_eq!(req.attributes["reqif.foreignid"], "PUMP-7");
+        // The old values are gone, and nothing is declared twice.
+        assert!(!exported.contains("Old"), "{exported}");
+        for name in [r#"LONG-NAME="reqif.name""#, r#"LONG-NAME="reqif.text""#] {
+            assert_eq!(
+                exported
+                    .to_lowercase()
+                    .matches(&name.to_lowercase())
+                    .count(),
+                1,
+                "{name}: {exported}"
+            );
+        }
+    }
+}
+
+#[test]
+fn edits_survive_when_the_file_has_none_of_the_reserved_attributes() {
+    for (long_name, attributes) in [
+        // The title is only a LONG-NAME.
+        (Some("Old title"), &[("STRING", "Text", "Old text")][..]),
+        (
+            Some("Old title"),
+            &[("STRING", "Description", "Old text")][..],
+        ),
+        // Other names the importer falls back to.
+        (
+            None,
+            &[
+                ("STRING", "Title", "Old title"),
+                ("STRING", "Text", "Old text"),
+            ][..],
+        ),
+        (
+            None,
+            &[
+                ("STRING", "ReqIF.ChapterName", "Old title"),
+                ("STRING", "ReqIF.Description", "Old text"),
+            ][..],
+        ),
+    ] {
+        let (exported, req) = edit_and_return(&foreign_reqif(long_name, attributes));
+        assert_eq!(req.title, "New title", "{exported}");
+        assert_eq!(req.text, "New text & <more>.\nSecond line.", "{exported}");
+        // So a tool that reads only LONG-NAME shows the edited title too.
+        assert!(exported.contains(r#"LONG-NAME="New title""#), "{exported}");
+    }
+}

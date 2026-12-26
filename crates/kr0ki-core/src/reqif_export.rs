@@ -32,7 +32,9 @@
 //!
 //! **What is preserved through export (KR-A01).** Identifiers, titles, texts, *typed
 //! attributes* and asserted relations. Every `Requirement.attributes` entry becomes a ReqIF
-//! attribute on the single `SpecObjectType`, named by its key. An attribute whose key has a
+//! attribute on the single `SpecObjectType`, named by its key. The title and the text are
+//! `ReqIF.Name` and `ReqIF.Text`, the names that win on import (see `TITLE_ATTR`). An attribute
+//! whose key has a
 //! closed profile vocabulary (`ufo_types::mbse::assurance::attribute_vocabulary`: `node_kind`,
 //! `source_kind`, `status`) is declared as an ENUMERATION when *every* value in the graph is in
 //! that vocabulary, and as a STRING otherwise -- so an off-vocabulary value is carried, never
@@ -41,7 +43,9 @@
 //!
 //! **What is not preserved, deliberately and reported by `reqif_roundtrip`:**
 //! - attribute keys ReqIF import would rewrite (`normalize_key`: upper case, `-`, space) or that
-//!   collide with the reserved `text` attribute -- they are not exported;
+//!   are reserved for the title and the text (`RESERVED_KEYS`) -- they are not exported. That
+//!   includes the XHTML markup import keeps in `reqif.name` and `reqif.text`: the export carries
+//!   the plain title and text, which may have been edited since;
 //! - `RequirementRelation.promotion` -- a promoted relation's audit trail. It re-imports looking
 //!   like it was always `Asserted`;
 //! - non-asserted (inferred/proposed) relations, and any relation touching a non-requirement
@@ -157,10 +161,17 @@ pub fn export_bundle_to_xml(graph: &RequirementGraph) -> Result<String, ReqIfExp
 
 const DATA_TYPE_STRING_ID: &str = "DT-STRING";
 const SPEC_OBJECT_TYPE_ID: &str = "ST-REQUIREMENT";
+const TITLE_ATTR_DEF_ID: &str = "AD-NAME";
 const TEXT_ATTR_DEF_ID: &str = "AD-TEXT";
-/// Reserved: the statement travels in this attribute (`reqif::spec_object_to_requirement`
-/// reads `text`), so a requirement attribute of the same name cannot also be exported.
-const TEXT_KEY: &str = "text";
+/// The attributes the title and the statement travel in: the names the prostep ivip ReqIF
+/// implementation guide reserves for them. `ufo_types::reqif` lets these win over every other
+/// source, `LONG-NAME` and `Text` included, so an edited title or text has to be here.
+const TITLE_ATTR: &str = "ReqIF.Name";
+const TEXT_ATTR: &str = "ReqIF.Text";
+/// Those two as import spells keys, and `text`, where a file without the reserved names has its
+/// statement. Import keeps the original values under these keys; exporting them as well would
+/// bring the old title and text back.
+const RESERVED_KEYS: [&str; 3] = ["reqif.name", "reqif.text", "text"];
 
 /// How one attribute key is declared in the type layer.
 enum AttrBinding {
@@ -173,6 +184,7 @@ enum AttrBinding {
 
 struct TypeLayer {
     data_types: Vec<DataType>,
+    title_attr_def_id: AttributeDefId,
     text_attr_def_id: AttributeDefId,
     /// Requirement attribute key -> its declaration.
     attributes: BTreeMap<String, AttrBinding>,
@@ -219,7 +231,9 @@ fn spec_type_common(
 /// `true` when `key` survives ReqIF import's `normalize_key` unchanged and is not reserved.
 /// `pub(crate)` so `reqif_roundtrip` classifies the same keys as unsupported.
 pub(crate) fn is_exportable_attribute_key(key: &str) -> bool {
-    !key.is_empty() && key != TEXT_KEY && key == key.to_lowercase().replace([' ', '-'], "_")
+    !key.is_empty()
+        && !RESERVED_KEYS.contains(&key)
+        && key == key.to_lowercase().replace([' ', '-'], "_")
 }
 
 /// Every `RequirementRelationKind` variant, purely for `type_layer()`'s
@@ -304,12 +318,20 @@ fn type_layer(graph: &RequirementGraph) -> TypeLayer {
         common: data_type_common(true),
         max_length: None,
     })];
-    let mut attribute_defs = vec![AttributeDefinition::String(AttributeDefinitionString {
-        identifier: AttributeDefId::new(TEXT_ATTR_DEF_ID),
-        common: attr_def_common("Text"),
-        type_ref: DataTypeId::new(DATA_TYPE_STRING_ID),
-        default_value: DefaultValuePresence::Absent,
-    })];
+    let mut attribute_defs: Vec<_> = [
+        (TITLE_ATTR_DEF_ID, TITLE_ATTR),
+        (TEXT_ATTR_DEF_ID, TEXT_ATTR),
+    ]
+    .into_iter()
+    .map(|(id, name)| {
+        AttributeDefinition::String(AttributeDefinitionString {
+            identifier: AttributeDefId::new(id),
+            common: attr_def_common(name),
+            type_ref: DataTypeId::new(DATA_TYPE_STRING_ID),
+            default_value: DefaultValuePresence::Absent,
+        })
+    })
+    .collect();
     let mut attributes = BTreeMap::new();
 
     for (key, seen) in &values_by_key {
@@ -383,6 +405,7 @@ fn type_layer(graph: &RequirementGraph) -> TypeLayer {
         .collect();
     TypeLayer {
         data_types,
+        title_attr_def_id: AttributeDefId::new(TITLE_ATTR_DEF_ID),
         text_attr_def_id: AttributeDefId::new(TEXT_ATTR_DEF_ID),
         attributes,
         spec_object_type,
@@ -391,11 +414,19 @@ fn type_layer(graph: &RequirementGraph) -> TypeLayer {
 }
 
 fn requirement_to_spec_object(req: &Requirement, layer: &TypeLayer) -> SpecObject {
-    let mut attributes = vec![AttributeValue::String(AttributeValueString {
-        definition_ref: layer.text_attr_def_id.clone(),
-        value: req.text.clone(),
-        comments_before: Vec::new(),
-    })];
+    let mut attributes: Vec<_> = [
+        (&layer.title_attr_def_id, &req.title),
+        (&layer.text_attr_def_id, &req.text),
+    ]
+    .into_iter()
+    .map(|(def_id, value)| {
+        AttributeValue::String(AttributeValueString {
+            definition_ref: def_id.clone(),
+            value: value.clone(),
+            comments_before: Vec::new(),
+        })
+    })
+    .collect();
     for (key, value) in &req.attributes {
         match layer.attributes.get(key) {
             Some(AttrBinding::Text(def_id)) => {
@@ -425,6 +456,7 @@ fn requirement_to_spec_object(req: &Requirement, layer: &TypeLayer) -> SpecObjec
         identifier: SpecObjectId::new(req.id.as_str()),
         description: None,
         last_change: None,
+        // Also here, for tools that show nothing else.
         long_name: Some(req.title.clone()),
         spec_object_type: SpecTypeId::new(SPEC_OBJECT_TYPE_ID),
         attributes,
@@ -524,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn requirement_maps_title_to_long_name_and_text_to_the_text_attribute() {
+    fn requirement_maps_title_and_text_to_the_reserved_attributes_and_title_to_long_name() {
         let req = requirement(
             "REQ-1",
             "Encrypt at rest",
@@ -539,14 +571,24 @@ mod tests {
             spec_object.spec_object_type,
             SpecTypeId::new(super::SPEC_OBJECT_TYPE_ID)
         );
-        assert_eq!(spec_object.attributes.len(), 1);
-        match &spec_object.attributes[0] {
-            reqrs::model::AttributeValue::String(v) => {
-                assert_eq!(v.definition_ref, layer.text_attr_def_id);
-                assert_eq!(v.value, "System shall encrypt data at rest.");
-            }
-            other => panic!("expected AttributeValue::String, got {other:?}"),
-        }
+        let values: Vec<_> = spec_object
+            .attributes
+            .iter()
+            .map(|a| match a {
+                reqrs::model::AttributeValue::String(v) => (&v.definition_ref, v.value.as_str()),
+                other => panic!("expected AttributeValue::String, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                (&layer.title_attr_def_id, "Encrypt at rest"),
+                (
+                    &layer.text_attr_def_id,
+                    "System shall encrypt data at rest."
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -556,7 +598,7 @@ mod tests {
         match &layer.spec_object_type {
             reqrs::model::SpecType::SpecObject(t) => {
                 let attrs = t.common.spec_attributes.as_ref().expect("spec_attributes");
-                assert_eq!(attrs.len(), 1);
+                assert_eq!(attrs.len(), 2); // title + text
             }
             other => panic!("expected SpecType::SpecObject, got {other:?}"),
         }
@@ -582,16 +624,16 @@ mod tests {
         let req = with_attrs("R1", &[("owner", "team-a"), ("rationale", "because")]);
         let layer = super::type_layer(&graph_of(vec![req.clone()]));
         let so = super::requirement_to_spec_object(&req, &layer);
-        // text + owner + rationale
-        assert_eq!(so.attributes.len(), 3);
+        // title + text + owner + rationale
+        assert_eq!(so.attributes.len(), 4);
         assert!(matches!(
             attr_binding(&layer, "owner"),
             super::AttrBinding::Text(_)
         ));
         match &layer.spec_object_type {
             reqrs::model::SpecType::SpecObject(t) => {
-                // text + owner + rationale
-                assert_eq!(t.common.spec_attributes.as_ref().unwrap().len(), 3);
+                // title + text + owner + rationale
+                assert_eq!(t.common.spec_attributes.as_ref().unwrap().len(), 4);
             }
             other => panic!("{other:?}"),
         }
@@ -639,7 +681,16 @@ mod tests {
 
     #[test]
     fn keys_that_import_would_rewrite_or_that_are_reserved_are_not_exported() {
-        for key in ["Owner", "has-dash", "has space", "text", ""] {
+        for key in [
+            "Owner",
+            "has-dash",
+            "has space",
+            "text",
+            "reqif.name",
+            "reqif.text",
+            "ReqIF.Text",
+            "",
+        ] {
             assert!(!super::is_exportable_attribute_key(key), "{key:?}");
         }
         for key in ["owner", "node_kind", "verification_id", "a1"] {
@@ -648,7 +699,7 @@ mod tests {
         let req = with_attrs("R1", &[("Owner", "x"), ("text", "y"), ("owner", "z")]);
         let layer = super::type_layer(&graph_of(vec![req.clone()]));
         let so = super::requirement_to_spec_object(&req, &layer);
-        assert_eq!(so.attributes.len(), 2); // text (the statement) + owner
+        assert_eq!(so.attributes.len(), 3); // title + text (the statement) + owner
     }
 
     #[test]
