@@ -74,9 +74,9 @@ starts normally and answers `502 backend_unavailable` for the other formats.
   512 MiB for a d2 before 0.10), or produce more than 16 MiB. This is not an OS sandbox; keep `dot` patched.
 - **`PNG`** is the native SVG flattened by kr0ki, as for D2 through Kroki. A PNG that would take more than 320 MiB to
   draw (about 84 million pixels, or 25 million where a connection is masked, as in D2) or more than about 20 s (large
-  gradients on top of each other, an icon of many megapixels on every shape), or has more than 100 000 characters of
-  text or 200 000 elements, is `422 bad_source`; ask for SVG instead. The time is an estimate that leaves out the length
-  of the lines: 140 edges of 500 segments each drew for 89 s. An icon that is itself an SVG
+  gradients on top of each other, an icon of many megapixels on every shape, edges of hundreds of segments), or has
+  more than 100 000 characters of text or 200 000 elements, is `422 bad_source`; ask for SVG instead. The time is an
+  estimate: a picture crammed with lines can take three times as long. An icon that is itself an SVG
   (`data:image/svg+xml`), or that does not say what it is (`data:;base64,...`), is left out of a PNG.
 - **Many PNGs at once:** kr0ki makes one at a time, from the SVG on, and lets 16 more wait for up to 30 s. The rest get
   `503 busy` with `Retry-After`. SVG and cached pictures are not affected.
