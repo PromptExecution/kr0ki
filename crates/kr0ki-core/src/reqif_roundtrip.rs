@@ -11,8 +11,8 @@
 //!   silently and never counted as a defect.
 //!
 //! A fourth list, **normalised**, records content the *importer* adds that is not in the
-//! original (`text` as an attribute, a synthesised `subtypes`), so the comparison can ignore
-//! it without hiding it.
+//! original (the title and the text as attributes, a synthesised `subtypes`), so the comparison
+//! can ignore it without hiding it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -221,9 +221,14 @@ pub fn compare(original: &RequirementGraph, reimported: &RequirementGraph) -> Ro
         // What came back, less what the importer adds by itself.
         let mut actual: BTreeMap<&str, &str> = BTreeMap::new();
         for (key, value) in &now.attributes {
-            if key == "text" && value == &before.text {
+            if key == "reqif.text" && value == &before.text {
                 normalised
-                    .entry("text")
+                    .entry("reqif.text")
+                    .or_default()
+                    .push(before.id.clone());
+            } else if key == "reqif.name" && value == &before.title {
+                normalised
+                    .entry("reqif.name")
                     .or_default()
                     .push(before.id.clone());
             } else if key == "subtypes"
@@ -367,7 +372,8 @@ pub fn compare(original: &RequirementGraph, reimported: &RequirementGraph) -> Ro
             Normalisation {
                 attribute: attribute.to_string(),
                 note: match attribute {
-                    "text" => "the statement travels as the `text` attribute; the importer exposes it again",
+                    "reqif.text" => "the statement travels as the `ReqIF.Text` attribute; the importer exposes it again",
+                    "reqif.name" => "the title travels as the `ReqIF.Name` attribute; the importer exposes it again",
                     _ => "the importer derives `subtypes` from the spec-object type name",
                 },
                 ids,
@@ -398,7 +404,7 @@ fn unsupported_note(kind: UnsupportedKind) -> &'static str {
             "provenance is not part of ReqIF; reimport regenerates it from its config"
         }
         UnsupportedKind::AttributeKeyNotRepresentable => {
-            "the key would be rewritten by ReqIF import (upper case, '-', space) or is reserved"
+            "the key would be rewritten by ReqIF import (upper case, '-', space) or is reserved for the title or text, which are exported as plain text"
         }
     }
 }

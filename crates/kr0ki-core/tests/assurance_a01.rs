@@ -156,7 +156,8 @@ fn for_this_baseline_the_only_unsupported_content_is_node_provenance() {
         .iter()
         .map(|n| n.attribute.as_str())
         .collect();
-    assert!(normalised.contains(&"text"));
+    assert!(normalised.contains(&"reqif.name"));
+    assert!(normalised.contains(&"reqif.text"));
 }
 
 #[test]
