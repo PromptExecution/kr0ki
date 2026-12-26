@@ -72,10 +72,13 @@ starts normally and answers `502 backend_unavailable` for the other formats.
 - **What a source cannot do:** read a file (d2 imports and local icons are errors; `dot` draws the node without its
   image), fetch a URL (a remote icon stays a link), run longer than 20 s, take more than 160 MiB of memory (on Linux;
   512 MiB for a d2 before 0.10), or produce more than 16 MiB. This is not an OS sandbox; keep `dot` patched.
-- **`PNG`** is the native SVG flattened by kr0ki, as for D2 through Kroki. A PNG that would take more than 320 MiB to
-  draw (about 84 million pixels, or 25 million where a connection is masked, as in D2) or has more than 100 000
-  characters of text is `422 bad_source`; ask for SVG instead. The limits fit the pod's 512 MiB: see
-  `crates/kr0ki-core/src/flatten.rs` before changing either.
+- **`PNG`** is the native SVG flattened by kr0ki, as for D2 through Kroki, one at a time. A PNG that would take more
+  than 320 MiB to draw (about 84 million pixels, or 25 million where a connection is masked, as in D2), or has more than
+  100 000 characters of text or 200 000 elements, is `422 bad_source`; ask for SVG instead. An icon that is itself an SVG
+  (`data:image/svg+xml`) is left out of a PNG.
+- **Memory:** 320 MiB for the PNG, 160 MiB for a child and the server itself fit the pod's 512 MiB *with its one CPU*.
+  There can be one child per CPU: add 160 MiB for each further one. These are estimates, not a sandbox: see
+  `crates/kr0ki-core/src/flatten.rs` before changing any of them.
 - **Temp directory:** each render gets an empty working directory under `TMPDIR` (default `/tmp`), which must be
   writable (the pod mounts an `emptyDir` there).
 - **Cache:** the program's version is part of the cache key, so an upgrade or a switch to or from Kroki renders anew.
