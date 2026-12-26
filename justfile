@@ -166,6 +166,10 @@ pod-build:
     podman build --memory=16g --memory-swap=16g -t localhost/kr0ki-kroki-compat:dev -f containers/kroki-compat/Containerfile .
     podman build --memory=16g --memory-swap=16g -t localhost/kr0ki-storyb00k-agent:dev -f containers/kr0ki-storyb00k-agent/Containerfile .
 
+# Start a kr0ki-server image locked down, with no Kroki, and draw with it (CI runs this before it publishes).
+container-smoke image engine="podman":
+    ENGINE={{engine}} containers/kr0ki-server/smoke.sh {{image}}
+
 k0s-load image:
     podman save {{image}} | sudo k0s ctr images import -
 
