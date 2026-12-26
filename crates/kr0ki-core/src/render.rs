@@ -54,6 +54,9 @@ pub enum RenderError {
     /// itself was fine — this is our downstream processing of a trusted SVG failing.
     #[error("SVG-to-PNG flatten failed: {0}")]
     Flatten(String),
+    /// Too many requests at once. The same request can succeed later.
+    #[error("{0}")]
+    Busy(String),
 }
 
 /// Direct-HTTP Kroki client.
