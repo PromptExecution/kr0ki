@@ -1,6 +1,6 @@
 # kr0ki sidecar: SysMD (tukcps/SysMD, interval constraint solver) running headless on :8081. Black box: kr0ki talks REST only.
 # Build: `just sysmd-image` (builds the bootJar from the PromptExecution/SysMD fork, then this image). Needs Java 25.
-FROM docker.io/library/amazoncorretto:25-al2023-headless
+FROM docker.io/library/amazoncorretto:25-al2023-headless@sha256:59de9f6a9d900e1563ca3996baf4c4e3cceefb4bef25df465a0f270b45ecfdf6
 # A numeric user: the image has no useradd.
 RUN mkdir -p /app/SysMD /tmp/sysmd && chown 10001:10001 /app /app/SysMD /tmp/sysmd
 ENV HOME=/app
