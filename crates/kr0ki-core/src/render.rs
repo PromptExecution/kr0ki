@@ -1,5 +1,8 @@
 //! The render backend: diagram text -> rendered bytes.
 //!
+//! D2 and Graphviz do not need Kroki when their programs are installed: see
+//! [`crate::native_render`], which wraps the HTTP backend below.
+//!
 //! P0 talks to a Kroki HTTP endpoint directly (`POST {base}/{slug}/{output}` with the
 //! source as the request body) — exactly what `_b00t_/kroki.mcp.toml`'s wrapper does.
 //! The vendored `vendor/kroki-mcp` (PRD NFR2) is not wired in yet: for raw Kroki-family
@@ -28,6 +31,12 @@ pub trait RenderBackend {
     /// Endpoint description for health/observability reporting. `None` for
     /// backends without a single HTTP endpoint (e.g. in-process test doubles).
     fn describe_endpoint(&self) -> Option<&str> {
+        None
+    }
+
+    /// Identity of the renderer that draws `format`, for a backend that knows its exact
+    /// version. It becomes part of the cache key (`crate::cache::renderer_key`).
+    fn renderer_id(&self, _format: DiagramFormat) -> Option<&str> {
         None
     }
 }

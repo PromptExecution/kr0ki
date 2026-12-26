@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use kr0ki_core::{cache::FsCache, render::HttpKrokiBackend, RenderService};
+use kr0ki_core::{
+    cache::FsCache, native_render::NativeFirstBackend, render::HttpKrokiBackend, RenderService,
+};
 use tower::ServiceExt;
 
 #[path = "../src/app.rs"]
@@ -36,7 +38,7 @@ async fn kr0ki_renders_its_own_deployment_manifest() {
 
     let dir = std::env::temp_dir().join(format!("kr0ki-kubediagram-live-{}", std::process::id()));
     let service = RenderService::new(
-        HttpKrokiBackend::new("http://127.0.0.1:1"), // this route never uses the Kroki backend
+        NativeFirstBackend::kroki_only(HttpKrokiBackend::new("http://127.0.0.1:1")), // this route never uses the Kroki backend
         FsCache::new(&dir),
     );
     let contract = Arc::new(contract::ContractReference::default());

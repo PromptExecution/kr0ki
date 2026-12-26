@@ -27,6 +27,12 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
     // fallback; otherwise valid <text> silently disappears from the PNG.
     let options = usvg::Options {
         fontdb: raster_fonts(),
+        // usvg's default opens `<image href="/some/path">` from disk, and a diagram source
+        // can put any path there. Embedded `data:` images still draw.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_data(svg, &options)
@@ -102,6 +108,28 @@ mod tests {
         assert!(
             dark_pixels > 100,
             "SVG labels disappeared from PNG; install a system font for rasterization"
+        );
+    }
+
+    #[test]
+    fn a_linked_file_on_disk_is_not_drawn_into_the_png() {
+        // A valid image the process may read, linked the way a diagram source can link one.
+        let black = svg_to_png(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20"/></svg>"#,
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("kr0ki-flatten-{}.png", std::process::id()));
+        std::fs::write(&path, black).unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image href="{}" width="20" height="20"/></svg>"#,
+            path.display()
+        );
+        let png = svg_to_png(svg.as_bytes()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let pixmap = tiny_skia::Pixmap::decode_png(&png).unwrap();
+        assert!(
+            pixmap.pixels().iter().all(|p| p.alpha() == 0),
+            "a local file ended up in the PNG"
         );
     }
 
