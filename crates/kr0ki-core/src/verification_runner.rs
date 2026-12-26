@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use rustix::process::{kill_process_group, Pid, Signal};
 use ufo_types::mbse::assurance::{
     CurrentRevisions, EvidenceRecord, NodeKind, RevisionSet, VerificationResult, NODE_KIND_ATTR,
 };
@@ -237,10 +238,11 @@ impl CommandExecutor for ProcessExecutor {
             match child.try_wait() {
                 Ok(Some(status)) => break (status.code(), false),
                 Ok(None) if Instant::now() >= deadline => {
-                    // Kill the whole group, then reap.
-                    let _ = Command::new("kill")
-                        .args(["-KILL", &format!("-{}", child.id())])
-                        .status();
+                    // Kill the whole group, then reap. Not with the `kill` program: given
+                    // `-KILL -1234`, the one in procps 4.0.4 kills every process of the user.
+                    if let Some(group) = child.id().try_into().ok().and_then(Pid::from_raw) {
+                        let _ = kill_process_group(group, Signal::KILL);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break (None, true);
@@ -905,6 +907,20 @@ mod tests {
 
         let r = exec.run(&req(&["sleep", "30"], 1));
         assert!(r.timed_out && r.exit_code.is_none());
+
+        // The timeout also ends what the program started.
+        let r = exec.run(&req(&["sh", "-c", "sleep 300 & echo $!; wait"], 1));
+        assert!(r.timed_out);
+        let started: i32 = String::from_utf8_lossy(&r.output).trim().parse().unwrap();
+        let started = Pid::from_raw(started).unwrap();
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            // Dead but not yet reaped by init also counts.
+            let stat = fs::read_to_string(format!("/proc/{}/stat", started.as_raw_nonzero()));
+            rustix::process::test_kill_process(started).is_err()
+                || stat.is_ok_and(|s| s.contains(") Z "))
+        });
+        assert!(gone, "the grandchild is still running");
 
         let r = exec.run(&req(&["definitely-not-a-real-binary-xyz"], 5));
         assert!(r.spawn_error.is_some());
