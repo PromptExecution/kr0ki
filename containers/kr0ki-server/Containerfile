@@ -15,14 +15,45 @@ COPY crates ./crates
 COPY templates ./templates
 RUN cargo build --release -p kr0ki-server
 
+# d2, for native rendering without Kroki (a static Go binary, so the musl base is fine).
+# 0.10 is the minimum: older ones have no --allow-local-files=false. The project moved from
+# terrastruct/d2 (oss.terrastruct.com/d2) to d2lang/d2, which is where releases continue.
+FROM docker.io/library/alpine:3.22 AS d2-download
+
+ARG D2_VERSION=0.12.0
+ARG D2_SHA256_AMD64=8daa31858e841345798c8b1ab54ef815f07b3f4318f39e764784d23178124001
+ARG D2_SHA256_ARM64=fe0223eaa34336154766bbf945507cab79abfc91c8ad0f9a94f08fd4ec8d1ef5
+
+RUN apk add --no-cache curl \
+ && case "$(uname -m)" in \
+      x86_64) arch=amd64; sha256="${D2_SHA256_AMD64}" ;; \
+      aarch64) arch=arm64; sha256="${D2_SHA256_ARM64}" ;; \
+      *) echo "no d2 release for $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && curl --fail --location --silent --show-error \
+      "https://github.com/d2lang/d2/releases/download/v${D2_VERSION}/d2-v${D2_VERSION}-linux-${arch}.tar.gz" \
+      --output /tmp/d2.tar.gz \
+ && echo "${sha256}  /tmp/d2.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/d2.tar.gz -C /tmp \
+ && install -m 0755 "/tmp/d2-v${D2_VERSION}/bin/d2" /usr/local/bin/d2 \
+ && install -D -m 0644 -t /usr/share/licenses/d2 \
+      "/tmp/d2-v${D2_VERSION}/LICENSE.txt" "/tmp/d2-v${D2_VERSION}/THIRD_PARTY_NOTICES.txt"
+
 FROM docker.io/library/alpine:3.22
 
-RUN apk add --no-cache font-dejavu=2.37-r6
+# Graphviz's checksum is in Alpine's signed package index, which apk verifies.
+RUN apk add --no-cache font-dejavu=2.37-r6 graphviz=12.2.1-r0
 RUN addgroup -S kr0ki && adduser -S -G kr0ki kr0ki
 COPY --from=build /src/target/release/kr0ki /usr/local/bin/kr0ki
+COPY --from=d2-download /usr/local/bin/d2 /usr/local/bin/d2
+# d2 is MPL-2.0 and links other people's Go packages: their terms go where the binary goes.
+COPY --from=d2-download /usr/share/licenses/d2 /usr/share/licenses/d2
 COPY --from=playbook /playbook/dist /usr/share/kr0ki-playbook
 
 USER kr0ki
+# Fail the build, not the first request, if either program cannot draw.
+RUN echo 'a -> b' | d2 --bundle=false --allow-local-files=false - - | grep -q '<svg' \
+ && echo 'digraph { a -> b }' | dot -Tsvg | grep -q '<svg'
 EXPOSE 8787
 ENV KR0KI_PLAYBOOK_DIR=/usr/share/kr0ki-playbook
 ENTRYPOINT ["kr0ki"]

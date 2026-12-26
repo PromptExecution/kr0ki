@@ -18,11 +18,12 @@ use axum::{
 use kr0ki_core::{
     cache::{CacheStatus, OutputKind},
     format::DiagramFormat,
-    render::{HttpKrokiBackend, RenderError},
+    native_render::NativeFirstBackend,
+    render::RenderError,
     RenderService, Rendered, ServiceError,
 };
 
-pub type Service = RenderService<HttpKrokiBackend>;
+pub type Service = RenderService<NativeFirstBackend>;
 
 // Declared here (not in main.rs) so every build context that includes app.rs
 // — the bin crate and the integration-test binaries — resolves this module
@@ -285,10 +286,13 @@ a { color: #5271ff; }
     } else {
       parts.push('LLM not configured');
     }
-    if (!h.checks.kroki_backend.ok) { parts.push('render backend DOWN'); }
+    if (!h.checks.kroki_backend.ok) {
+      var native = h.checks.native_renderers.map(function (r) { return r.format; }).join(', ');
+      parts.push(native ? 'kroki DOWN, only ' + native + ' render' : 'render backend DOWN');
+    }
     if (h.status !== 'ok') {
       var failed = [];
-      if (!h.checks.kroki_backend.ok) failed.push('kroki backend');
+      if (!h.checks.kroki_backend.ok && !h.checks.native_renderers.length) failed.push('kroki backend');
       if (h.checks.stores && !h.checks.stores.cache_dir.writable) failed.push('cache dir');
       parts.push('failing: ' + failed.join(', '));
     }
@@ -1938,7 +1942,7 @@ fn rendered_response(output: OutputKind, r: Rendered) -> Response {
         .into_response()
 }
 
-fn service_error_response(e: ServiceError) -> Response {
+pub(crate) fn service_error_response(e: ServiceError) -> Response {
     match e {
         ServiceError::Render(RenderError::BadSource { body, .. }) => {
             error_json(StatusCode::UNPROCESSABLE_ENTITY, "bad_source", &body)
@@ -1948,6 +1952,13 @@ fn service_error_response(e: ServiceError) -> Response {
         }
         ServiceError::Render(RenderError::Flatten(msg)) => {
             error_json(StatusCode::INTERNAL_SERVER_ERROR, "flatten_failed", &msg)
+        }
+        ServiceError::Render(RenderError::Busy(msg)) => {
+            let mut response = error_json(StatusCode::SERVICE_UNAVAILABLE, "busy", &msg);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("10"));
+            response
         }
         ServiceError::CacheIo(e) => error_json(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2139,5 +2150,17 @@ async fn export_requirements(body: Bytes) -> Response {
             "reqif_export_failed",
             &e.to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_renderer_asks_to_come_back_later() {
+        let response = service_error_response(ServiceError::Render(RenderError::Busy("x".into())));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
     }
 }

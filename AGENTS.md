@@ -66,6 +66,7 @@ crates/
 │   ├── src/cache.rs     # SHA-256 content-addressed FsCache; OutputKind {Svg,Png}
 │   ├── src/format.rs    # DiagramFormat enum (26 companion-free Kroki slugs, no Mermaid)
 │   ├── src/render.rs    # RenderBackend trait; HttpKrokiBackend POST /{slug}/{output}
+│   ├── src/native_render.rs # NativeFirstBackend: D2/Graphviz via `d2`/`dot` child processes, the rest via HttpKrokiBackend
 │   ├── src/docgen/      # syn-based source harvester + formatters (json, tomllm, rustdoc, html)
 │   ├── src/sync_engine.rs          # fetch -> diff -> commit into a SysML v2 project: branch head, stale-head check, 409/412 retry, diff_managed
 │   ├── src/digital_thread_sync.rs  # SysGraph (dbt: nodes) -> project; flexo_reqif_sync.rs: ReqIF baseline <-> RequirementUsage elements
@@ -90,6 +91,8 @@ crates/
 |---|---|---|
 | `KR0KI_BIND` | `0.0.0.0:8787` | TCP listen address |
 | `KR0KI_BACKEND_URL` | `http://127.0.0.1:8010` in dev; `http://127.0.0.1:8000` in the pod | Private kroki-compatible backend; never point production at the public Kroki service |
+| `KR0KI_NATIVE_RENDER` | on | Draw D2 and Graphviz with the installed `d2`/`dot` instead of Kroki; `0`/`false`/`off`/`no` disables. See `docs/OPERATIONS.md` §3a |
+| `KR0KI_D2_BIN` / `KR0KI_DOT_BIN` | first on `PATH` | The native programs (`d2` 0.10 or newer) |
 | `KR0KI_CACHE_DIR` | `./.kr0ki-cache` | Filesystem cache root |
 | `KR0KI_AUTH_TOKEN` | unset | If set, require `Authorization: Bearer <token>` on all routes except `/health` |
 | `KR0KI_PUBLIC_URL` / `KR0KI_AGENT_PUBLIC_URL` | loopback `:8787` / `:8789` | Where the server / StoryB00k agent are reached from a browser, `tests/functional`, and the Vite dev proxy. Put LAN/remote addresses in the gitignored `.env` (copy `.env.example`); `just` loads `.env` automatically. Never hard-code a machine address in tracked files |
@@ -153,6 +156,7 @@ just check         # fmt + clippy
 just test          # workspace unit tests
 just test-live     # live SVG render
 just test-live-png # live PNG render
+just test-live-native # real d2/dot, no Kroki
 ```
 
 ---

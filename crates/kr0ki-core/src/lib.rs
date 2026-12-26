@@ -45,7 +45,9 @@ pub mod graph_store;
 pub mod k8s_recognizer;
 pub mod mcp_surface;
 pub mod mcp_tool;
+pub mod native_render;
 pub mod probe;
+mod raster_memory;
 pub mod rdf_store;
 pub mod recompute;
 pub mod render;
@@ -73,7 +75,7 @@ pub mod sysml_lift;
 pub mod sysml_render;
 pub mod ufo_graph;
 
-use cache::{cache_key, model_cache_key, CacheStatus, FsCache, OutputKind};
+use cache::{cache_key, model_cache_key, renderer_key, CacheStatus, FsCache, OutputKind};
 use format::DiagramFormat;
 use render::{RenderBackend, RenderError};
 
@@ -81,7 +83,7 @@ use render::{RenderBackend, RenderError};
 /// `d2`, `wavedrom`, at least) and reject a native PNG request with "Unsupported
 /// output format". Rather than hand-maintain that support matrix, always try the
 /// backend's native PNG first; only on rejection, render SVG and flatten it locally
-/// via [`flatten::svg_to_png`]. A genuinely bad diagram source fails identically on
+/// via [`flatten::render_png`]. A genuinely bad diagram source fails identically on
 /// the SVG attempt too, so this never masks a real syntax error — it costs one extra
 /// backend round-trip on the first (uncached) request for such a format, never on a
 /// cache hit.
@@ -94,8 +96,18 @@ async fn render_bytes_with_png_fallback<B: RenderBackend>(
     match backend.render(format, output, source).await {
         Ok(bytes) => Ok(bytes),
         Err(RenderError::BadSource { .. }) if output == OutputKind::Png => {
+            let turn = flatten::turn()
+                .await
+                .map_err(|e| RenderError::Busy(e.to_string()))?;
             let svg = backend.render(format, OutputKind::Svg, source).await?;
-            flatten::svg_to_png(&svg).map_err(|e| RenderError::Flatten(e.to_string()))
+            flatten::render_png(turn, svg).await.map_err(|e| match e {
+                // The other limits on a diagram (`native_render::Limits`) answer the same way.
+                flatten::FlattenError::TooLarge(_) => RenderError::BadSource {
+                    status: 400,
+                    body: e.to_string(),
+                },
+                e => RenderError::Flatten(e.to_string()),
+            })
         }
         Err(other) => Err(other),
     }
@@ -130,6 +142,10 @@ impl<B: RenderBackend> RenderService<B> {
         Self { backend, cache }
     }
 
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
     /// Base URL of the render backend when the backend is HTTP-backed (health
     /// reporting). Non-HTTP test backends report `None`.
     pub fn backend_url(&self) -> Option<&str> {
@@ -143,8 +159,8 @@ impl<B: RenderBackend> RenderService<B> {
 
     /// Render `source` as `format` to `output`, serving from cache on a hit.
     ///
-    /// Deterministic: the same `(format, output, source)` always yields the same
-    /// `key`, and a cache hit returns byte-identical output to the render that
+    /// Deterministic: the same `(format, output, source)` drawn by the same renderer
+    /// always yields the same `key`, and a cache hit returns byte-identical output to the render that
     /// populated it (PRD NFR1).
     pub async fn render(
         &self,
@@ -152,7 +168,10 @@ impl<B: RenderBackend> RenderService<B> {
         output: OutputKind,
         source: &str,
     ) -> Result<Rendered, ServiceError> {
-        let key = cache_key(format, output, source);
+        let key = renderer_key(
+            cache_key(format, output, source),
+            self.backend.renderer_id(format),
+        );
 
         if let Some(bytes) = self.cache.get(&key, output).await? {
             return Ok(Rendered {
@@ -193,11 +212,14 @@ impl<B: RenderBackend> RenderService<B> {
         content_hash: &str,
         rule_set_version: &str,
     ) -> Result<Rendered, ServiceError> {
-        let key = model_cache_key(
-            view_kind,
-            format.kroki_slug(),
-            content_hash,
-            rule_set_version,
+        let key = renderer_key(
+            model_cache_key(
+                view_kind,
+                format.kroki_slug(),
+                content_hash,
+                rule_set_version,
+            ),
+            self.backend.renderer_id(format),
         );
 
         if let Some(bytes) = self.cache.get(&key, output).await? {
@@ -416,6 +438,48 @@ mod tests {
         let _ = tokio::fs::remove_dir_all(cache.root()).await;
     }
 
+    #[tokio::test]
+    async fn a_new_renderer_version_is_a_new_key_and_an_unversioned_backend_keeps_the_old_one() {
+        struct Versioned(Option<&'static str>);
+        impl RenderBackend for Versioned {
+            async fn render(
+                &self,
+                _f: DiagramFormat,
+                _o: OutputKind,
+                _s: &str,
+            ) -> Result<Vec<u8>, RenderError> {
+                Ok(self.0.unwrap_or("kroki").as_bytes().to_vec())
+            }
+            fn renderer_id(&self, _f: DiagramFormat) -> Option<&str> {
+                self.0
+            }
+        }
+        let cache = tmp_cache("renderer-id");
+        let mut keys = std::collections::BTreeSet::new();
+        for id in [None, Some("native/1 d2 v1"), Some("native/1 d2 v2")] {
+            let svc = RenderService::new(Versioned(id), cache.clone());
+            let raw = svc
+                .render(DiagramFormat::D2, OutputKind::Svg, "a")
+                .await
+                .unwrap();
+            let model = svc
+                .render_model("v", DiagramFormat::D2, OutputKind::Svg, "a", "h", "")
+                .await
+                .unwrap();
+            for r in [&raw, &model] {
+                assert_eq!(r.status, CacheStatus::Miss, "{id:?}");
+                assert_eq!(r.bytes, id.unwrap_or("kroki").as_bytes());
+            }
+            if id.is_none() {
+                assert_eq!(raw.key, cache_key(DiagramFormat::D2, OutputKind::Svg, "a"));
+                assert_eq!(model.key, model_cache_key("v", "d2", "h", ""));
+            }
+            keys.extend([raw.key, model.key]);
+        }
+        assert_eq!(keys.len(), 6);
+        let _ = tokio::fs::remove_dir_all(cache.root()).await;
+    }
+
     /// A backend like real Kroki for `nomnoml`/`d2`/`wavedrom`: it rejects a native
     /// PNG request but renders SVG fine.
     #[derive(Clone)]
@@ -481,6 +545,39 @@ mod tests {
         assert_eq!(backend.png_calls.load(Ordering::SeqCst), 1);
         assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 1);
 
+        let _ = tokio::fs::remove_dir_all(cache.root()).await;
+    }
+
+    /// An SVG can be 16 MiB: 30 requests that waited with one took the container's memory.
+    #[tokio::test]
+    async fn no_svg_is_made_for_a_png_that_has_to_wait() {
+        let backend = SvgOnlyBackend {
+            svg_calls: Arc::new(AtomicUsize::new(0)),
+            png_calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let cache = tmp_cache("pngturn");
+        let svc = RenderService::new(backend.clone(), cache.clone());
+        let renders = ["[a]", "[b]", "[c]"].map(|source| {
+            let svc = svc.clone();
+            async move {
+                svc.render(DiagramFormat::Nomnoml, OutputKind::Png, source)
+                    .await
+            }
+        });
+
+        let drawing = flatten::turn().await.unwrap();
+        let renders = renders.map(tokio::spawn);
+        while backend.png_calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 0);
+
+        drop(drawing);
+        for render in renders {
+            render.await.unwrap().unwrap();
+        }
+        assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 3);
         let _ = tokio::fs::remove_dir_all(cache.root()).await;
     }
 

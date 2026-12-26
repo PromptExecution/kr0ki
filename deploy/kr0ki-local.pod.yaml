@@ -85,6 +85,9 @@ spec:
       volumeMounts:
         - name: kr0ki-cache
           mountPath: /var/lib/kr0ki/cache
+        # The empty working directories of native d2/dot renders; the root is read-only.
+        - name: kr0ki-tmp
+          mountPath: /tmp
         - name: kr0ki-capabilities
           mountPath: /var/lib/kr0ki/capabilities
           readOnly: true
@@ -166,6 +169,8 @@ spec:
         readOnlyRootFilesystem: true
   volumes:
     - name: kr0ki-cache
+      emptyDir: {}
+    - name: kr0ki-tmp
       emptyDir: {}
     - name: kubediagram-tmp
       emptyDir: {}
