@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::app::error_json;
+use crate::app::{error_json, service_error_response};
 use axum::{
     extract::State,
     http::{header, StatusCode},
@@ -20,8 +20,6 @@ use kr0ki_core::{
     cache::{CacheStatus, OutputKind},
     docgen::{format, harvest_kr0ki_workspace},
     format::DiagramFormat,
-    render::RenderError,
-    ServiceError,
 };
 use tokio::sync::RwLock;
 
@@ -107,22 +105,7 @@ async fn docs_rust_flow_svg(State(state): State<AppState>) -> Response {
             )
                 .into_response()
         }
-        Err(ServiceError::Render(RenderError::BadSource { body, .. })) => {
-            error_json(StatusCode::UNPROCESSABLE_ENTITY, "bad_source", &body)
-        }
-        Err(ServiceError::Render(RenderError::Unavailable(message))) => {
-            error_json(StatusCode::BAD_GATEWAY, "backend_unavailable", &message)
-        }
-        Err(ServiceError::Render(RenderError::Flatten(message))) => error_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "flatten_failed",
-            &message,
-        ),
-        Err(ServiceError::CacheIo(error)) => error_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "cache_io",
-            &error.to_string(),
-        ),
+        Err(e) => service_error_response(e),
     }
 }
 

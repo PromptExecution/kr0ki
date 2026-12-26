@@ -1956,7 +1956,7 @@ fn rendered_response(output: OutputKind, r: Rendered) -> Response {
         .into_response()
 }
 
-fn service_error_response(e: ServiceError) -> Response {
+pub(crate) fn service_error_response(e: ServiceError) -> Response {
     match e {
         ServiceError::Render(RenderError::BadSource { body, .. }) => {
             error_json(StatusCode::UNPROCESSABLE_ENTITY, "bad_source", &body)
@@ -1966,6 +1966,13 @@ fn service_error_response(e: ServiceError) -> Response {
         }
         ServiceError::Render(RenderError::Flatten(msg)) => {
             error_json(StatusCode::INTERNAL_SERVER_ERROR, "flatten_failed", &msg)
+        }
+        ServiceError::Render(RenderError::Busy(msg)) => {
+            let mut response = error_json(StatusCode::SERVICE_UNAVAILABLE, "busy", &msg);
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("10"));
+            response
         }
         ServiceError::CacheIo(e) => error_json(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2157,5 +2164,17 @@ async fn export_requirements(body: Bytes) -> Response {
             "reqif_export_failed",
             &e.to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_renderer_asks_to_come_back_later() {
+        let response = service_error_response(ServiceError::Render(RenderError::Busy("x".into())));
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
     }
 }
