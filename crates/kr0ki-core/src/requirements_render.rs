@@ -441,7 +441,8 @@ fn wrap(text: &str, columns: usize, lines: usize) -> Vec<String> {
 fn verb(kind: RequirementRelationKind) -> &'static str {
     match kind {
         RequirementRelationKind::Contains => "contains",
-        RequirementRelationKind::Derives => "derives",
+        // The source is the original, as for Contains; "derives" would read as the reverse.
+        RequirementRelationKind::Derives => "derived into",
         RequirementRelationKind::Refines => "refines",
         RequirementRelationKind::Requires => "requires",
         RequirementRelationKind::Satisfies => "satisfies",
