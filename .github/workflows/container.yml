@@ -1,0 +1,84 @@
+name: Container
+
+# Builds the kr0ki-server image, draws with it, and publishes it to ghcr.io/promptexecution/kr0ki.
+# Pull requests build and test only. main publishes `latest` and `sha-<commit>`; a tag vX.Y.Z also publishes X.Y.Z.
+# Consumers pin a digest or `sha-<commit>`, never `latest`.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - templates/**
+      - playbook/**
+      - containers/kr0ki-server/**
+      - .dockerignore
+      - .github/workflows/container.yml
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/promptexecution/kr0ki
+  DOCKER_BUILD_RECORD_UPLOAD: false # no GitHub artifact storage
+
+concurrency:
+  group: container-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,prefix=sha-
+            type=semver,pattern={{version}}
+      # amd64 only: Rust under arm64 emulation takes hours, and no consumer runs arm64 yet.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: containers/kr0ki-server/Containerfile
+          platforms: linux/amd64
+          load: true
+          tags: kr0ki:candidate
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Draw with it
+        run: ENGINE=docker containers/kr0ki-server/smoke.sh kr0ki:candidate
+      - name: Log in to the registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Push the image that was tested, not a rebuild of it.
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while read -r tag; do
+            docker tag kr0ki:candidate "$tag"
+            docker push "$tag"
+          done <<< "$TAGS"
+          {
+            echo "## Published"
+            docker image inspect kr0ki:candidate --format '{{range .RepoDigests}}`{{.}}`{{"\n"}}{{end}}'
+          } >> "$GITHUB_STEP_SUMMARY"

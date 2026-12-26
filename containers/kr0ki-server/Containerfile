@@ -4,6 +4,8 @@ WORKDIR /playbook
 COPY playbook/package.json playbook/package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY playbook ./
+# vite.config.js reads the version from ../Cargo.toml.
+COPY Cargo.toml /Cargo.toml
 RUN npm run build
 
 FROM docker.io/library/rust:1.98-alpine AS build
@@ -52,4 +54,6 @@ RUN echo 'a -> b' | d2 --bundle=false --allow-local-files=false - - | grep -q '<
  && echo 'digraph { a -> b }' | dot -Tsvg | grep -q '<svg'
 EXPOSE 8787
 ENV KR0KI_PLAYBOOK_DIR=/usr/share/kr0ki-playbook
+# The default is below the working directory, which this user cannot write.
+ENV KR0KI_CACHE_DIR=/tmp/kr0ki-cache
 ENTRYPOINT ["kr0ki"]
