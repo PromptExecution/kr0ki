@@ -96,8 +96,11 @@ async fn render_bytes_with_png_fallback<B: RenderBackend>(
     match backend.render(format, output, source).await {
         Ok(bytes) => Ok(bytes),
         Err(RenderError::BadSource { .. }) if output == OutputKind::Png => {
+            let turn = flatten::turn()
+                .await
+                .map_err(|e| RenderError::Busy(e.to_string()))?;
             let svg = backend.render(format, OutputKind::Svg, source).await?;
-            flatten::render_png(svg).await.map_err(|e| match e {
+            flatten::render_png(turn, svg).await.map_err(|e| match e {
                 // The other limits on a diagram (`native_render::Limits`) answer the same way.
                 flatten::FlattenError::TooLarge(_) => RenderError::BadSource {
                     status: 400,
@@ -542,6 +545,39 @@ mod tests {
         assert_eq!(backend.png_calls.load(Ordering::SeqCst), 1);
         assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 1);
 
+        let _ = tokio::fs::remove_dir_all(cache.root()).await;
+    }
+
+    /// An SVG can be 16 MiB: 30 requests that waited with one took the container's memory.
+    #[tokio::test]
+    async fn no_svg_is_made_for_a_png_that_has_to_wait() {
+        let backend = SvgOnlyBackend {
+            svg_calls: Arc::new(AtomicUsize::new(0)),
+            png_calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let cache = tmp_cache("pngturn");
+        let svc = RenderService::new(backend.clone(), cache.clone());
+        let renders = ["[a]", "[b]", "[c]"].map(|source| {
+            let svc = svc.clone();
+            async move {
+                svc.render(DiagramFormat::Nomnoml, OutputKind::Png, source)
+                    .await
+            }
+        });
+
+        let drawing = flatten::turn().await.unwrap();
+        let renders = renders.map(tokio::spawn);
+        while backend.png_calls.load(Ordering::SeqCst) < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 0);
+
+        drop(drawing);
+        for render in renders {
+            render.await.unwrap().unwrap();
+        }
+        assert_eq!(backend.svg_calls.load(Ordering::SeqCst), 3);
         let _ = tokio::fs::remove_dir_all(cache.root()).await;
     }
 
