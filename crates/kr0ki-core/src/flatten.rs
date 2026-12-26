@@ -9,11 +9,12 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use usvg::roxmltree::{self, NodeId};
 
-use crate::raster_memory::peak_bytes;
+use crate::raster_memory::cost;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FlattenError {
@@ -23,15 +24,15 @@ pub enum FlattenError {
     ZeroSized,
     /// The diagram asks for more memory than one PNG may take: the source is at fault.
     #[error(
-        "a PNG of this diagram ({0}) would take too much memory; make it smaller or ask for SVG"
+        "a PNG of this diagram ({0}) would take too much memory or time; make it smaller or ask for SVG"
     )]
     TooLarge(String),
     #[error("PNG encode failed: {0}")]
     Encode(String),
 }
 
-/// The most memory one PNG may take while it is drawn, by estimate. [`render_png`] draws one at
-/// a time.
+/// The most memory one PNG may take while it is drawn, by estimate. [`turn`] is for one at a
+/// time.
 ///
 /// kr0ki's container may use 512 MiB and one CPU (`deploy/kr0ki-local.pod.yaml`): this, 160 MiB
 /// for a `d2` or `dot` running at the same time (`native_render::Limits`), and the server itself.
@@ -55,13 +56,66 @@ const BYTES_PER_NODE: f64 = 800.0;
 /// Path data grows when it is parsed. Measured: 6 for the shortest commands.
 const BYTES_PER_BYTE: f64 = 6.0;
 
-/// [`svg_to_png`] away from the async threads, and one at a time: the memory limit is for one.
-pub(crate) async fn render_png(svg: Vec<u8>) -> Result<Vec<u8>, FlattenError> {
-    static ONE_AT_A_TIME: Semaphore = Semaphore::const_new(1);
-    let permit = ONE_AT_A_TIME.acquire().await.expect("never closed");
+/// The most seconds one PNG may take to draw, by estimate: as long as a native renderer may take
+/// for the SVG. Nothing can stop the drawing once it has begun. The largest sketched pictures of d2
+/// that fit in the memory take 10.
+const MAX_DRAW_SECONDS: f64 = 20.0;
+
+/// How long a request waits for its turn, and how many wait. Each one holds its source, which may
+/// be 2 MiB.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+const MAX_WAITING: usize = 16;
+
+/// There are too many PNGs to draw at the moment.
+#[derive(Debug, thiserror::Error)]
+#[error("busy drawing other PNGs; try again later or ask for SVG")]
+pub(crate) struct Busy;
+
+/// One request at a time, a few waiting, the rest turned away.
+struct Queue {
+    turn: Semaphore,
+    /// For those waiting and the one whose turn it is.
+    places: Semaphore,
+}
+
+impl Queue {
+    const fn new() -> Self {
+        Self {
+            turn: Semaphore::const_new(1),
+            places: Semaphore::const_new(MAX_WAITING + 1),
+        }
+    }
+
+    async fn turn(&self) -> Result<Turn<'_>, Busy> {
+        let place = self.places.try_acquire().map_err(|_| Busy)?;
+        let turn = tokio::time::timeout(MAX_WAIT, self.turn.acquire())
+            .await
+            .map_err(|_| Busy)?
+            .expect("never closed");
+        Ok(Turn {
+            _turn: turn,
+            _place: place,
+        })
+    }
+}
+
+pub(crate) struct Turn<'a> {
+    _turn: SemaphorePermit<'a>,
+    _place: SemaphorePermit<'a>,
+}
+
+/// Wait for the turn to make a PNG. Take it *before* the SVG is made: that alone can be 16 MiB, and
+/// every request that waits with one adds to the memory limit, which is for one.
+pub(crate) async fn turn() -> Result<Turn<'static>, Busy> {
+    static QUEUE: Queue = Queue::new();
+    QUEUE.turn().await
+}
+
+/// [`svg_to_png`] away from the async threads.
+pub(crate) async fn render_png(turn: Turn<'static>, svg: Vec<u8>) -> Result<Vec<u8>, FlattenError> {
     tokio::task::spawn_blocking(move || {
         // Moved in here, because the drawing goes on when the request is dropped.
-        let _permit = permit;
+        let _turn = turn;
         svg_to_png(&svg)
     })
     .await
@@ -113,11 +167,25 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
         .map_err(|e| FlattenError::InvalidSvg(e.to_string()))?;
 
     let size = tree.size().to_int_size();
-    let peak = peak_bytes(&tree, size.width(), size.height())
+    let cost = cost(&tree, size.width(), size.height());
+    if std::env::var_os("SCRATCH").is_some() {
+        eprintln!(
+            "  {}x{} est {:.1}s peak {:.0}M nodes {} chars {}",
+            size.width(),
+            size.height(),
+            cost.seconds(),
+            cost.peak_bytes() / 1048576.0,
+            content.nodes,
+            content.chars
+        );
+    }
+    let peak = cost.peak_bytes()
         + content.chars * BYTES_PER_CHAR
         + content.nodes * BYTES_PER_NODE
         + svg.len() as f64 * BYTES_PER_BYTE;
-    if !peak.is_finite() || peak > MAX_RASTER_BYTES {
+    // The other way round, a NaN would pass.
+    let fits = peak <= MAX_RASTER_BYTES && cost.seconds() <= MAX_DRAW_SECONDS;
+    if !fits {
         return Err(FlattenError::TooLarge(format!(
             "{} x {} pixels",
             size.width(),
@@ -142,10 +210,13 @@ struct Content {
 
 /// The content of `doc` with every `<use>` replaced by what it refers to.
 fn expanded(doc: &roxmltree::Document) -> Content {
-    let ids: HashMap<&str, NodeId> = doc
-        .descendants()
-        .filter_map(|n| Some((n.attribute("id")?, n.id())))
-        .collect();
+    // Of a repeated id the first counts, as for `usvg`.
+    let mut ids: HashMap<&str, NodeId> = HashMap::new();
+    for node in doc.descendants() {
+        if let Some(id) = node.attribute("id") {
+            ids.entry(id).or_insert(node.id());
+        }
+    }
     // `None`: being counted. A `<use>` inside its own target is an error that `usvg` skips.
     let mut done: HashMap<NodeId, Option<Content>> = HashMap::new();
     // A stack, not recursion: elements can be nested deeper than a thread's stack.
@@ -350,6 +421,53 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_would_take_minutes_is_refused() {
+        // One small file, decoded again for every shape that shows it: 300 took a minute. Only the
+        // header of the PNG is real, so nothing is drawn, but its size is known.
+        let icon = "iVBORw0KGgoAAAANSUhEUgAAFXwAABV8CAI=";
+        let svg = |images: usize| {
+            let image =
+                format!(r#"<image width="9" height="9" href="data:image/png;base64,{icon}"/>"#);
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{}</svg>"#,
+                image.repeat(images)
+            )
+        };
+        svg_to_png(svg(10).as_bytes()).unwrap();
+        too_large(&svg(300));
+
+        // dot draws `style=radial` like this. 1000 large ones, one on the other, took over 75 s.
+        let svg = |shapes: usize| {
+            let shape = r##"<rect width="2000" height="2000" fill="url(#r)"/>"##;
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="2000"><radialGradient id="r"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></radialGradient>{}</svg>"#,
+                shape.repeat(shapes)
+            )
+        };
+        svg_to_png(svg(1).as_bytes()).unwrap();
+        too_large(&svg(1000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_wait_a_while_for_their_turn_and_only_a_few_do() {
+        let queue = Queue::new();
+        let first = queue.turn().await.unwrap();
+        let waiting: Vec<_> = (0..MAX_WAITING).map(|_| queue.turn()).collect();
+        let mut waiting = Box::pin(futures_util::future::join_all(waiting));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        // No place left: refused at once.
+        assert!(matches!(
+            futures_util::poll!(Box::pin(queue.turn())),
+            std::task::Poll::Ready(Err(Busy))
+        ));
+        // Nobody's turn comes, and they give up.
+        assert!(waiting.await.iter().all(|t| t.is_err()));
+        drop(first);
+        drop(queue.turn().await.unwrap());
+        assert_eq!(queue.places.available_permits(), MAX_WAITING + 1);
+    }
+
+    #[test]
     fn more_text_than_anyone_can_read_is_refused_before_it_is_laid_out() {
         // One `<text>` per line, as dot writes a label: 900 KB of this took over 1.8 GB.
         let svg = |lines: usize| {
@@ -387,6 +505,12 @@ mod tests {
         // One that contains itself is no larger for it.
         let own = r##"<g id="a"><use href="#a"/><rect width="1" height="1"/></g>"##;
         svg_to_png(svg(own).as_bytes()).unwrap();
+        // `usvg` takes the first of two elements with the same id.
+        let twice = format!(
+            "<defs><g id=\"a\">{}</g><g id=\"a\"/></defs>",
+            line.repeat(50)
+        );
+        too_large(&svg(&(twice + &"<use href=\"#a\"/>".repeat(10))));
     }
 
     #[test]
