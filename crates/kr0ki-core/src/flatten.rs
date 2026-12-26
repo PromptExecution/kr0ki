@@ -168,17 +168,6 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, FlattenError> {
 
     let size = tree.size().to_int_size();
     let cost = cost(&tree, size.width(), size.height());
-    if std::env::var_os("SCRATCH").is_some() {
-        eprintln!(
-            "  {}x{} est {:.1}s peak {:.0}M nodes {} chars {}",
-            size.width(),
-            size.height(),
-            cost.seconds(),
-            cost.peak_bytes() / 1048576.0,
-            content.nodes,
-            content.chars
-        );
-    }
     let peak = cost.peak_bytes()
         + content.chars * BYTES_PER_CHAR
         + content.nodes * BYTES_PER_NODE
